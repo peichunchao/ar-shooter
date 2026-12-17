@@ -32,8 +32,10 @@ const GUNS = [
 
 // ---------- 狀態 ----------
 const $ = (id) => document.getElementById(id);
-const video = $('cam'), canvas = $('fx'), ctx = canvas.getContext('2d');
-let W = 0, H = 0, dpr = 1;
+const video = $('cam'), canvas = $('fx'), ctx = canvas.getContext('2d'), stage = $('stage');
+const DEBUG = new URLSearchParams(location.search).has('debug');   // 網址加 ?debug 可顯示辨識框
+const detCanvas = document.createElement('canvas'), detCtx = detCanvas.getContext('2d', { willReadFrequently: false });
+let W = 0, H = 0, dpr = 1, rot = false;   // rot：裝置是直向（例如開了直向鎖定），介面轉 90° 以橫向呈現
 let detector = null, lastDetect = 0, lastVideoTime = -1;
 let targets = [], nextId = 1;
 let holes = [], floats = [];
@@ -81,13 +83,26 @@ const SFX = {
 // ---------- 版面 ----------
 function resize() {
   dpr = Math.min(window.devicePixelRatio || 1, 2);
-  W = window.innerWidth; H = window.innerHeight;
+  const sw = window.innerWidth, sh = window.innerHeight;
+  rot = sh > sw;                                   // 遊戲永遠以橫向繪製
+  W = rot ? sh : sw; H = rot ? sw : sh;
+  stage.style.width = W + 'px'; stage.style.height = H + 'px';
+  stage.style.transform = rot ? `translateX(${sw}px) rotate(90deg)` : '';
+  document.documentElement.classList.toggle('rot', rot);
   canvas.width = W * dpr; canvas.height = H * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
-// 影片像素座標 → 螢幕座標（對應 object-fit: cover）
+// 把相機畫面縮小（必要時轉正）後交給辨識模型，回傳是否成功
+function grabFrame() {
+  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 640 / Math.max(vw, vh));
+  const dw = Math.round((rot ? vh : vw) * k), dh = Math.round((rot ? vw : vh) * k);
+  if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
+  if (rot) detCtx.setTransform(0, -k, k, 0, 0, vw * k); else detCtx.setTransform(k, 0, 0, k, 0, 0);
+  detCtx.drawImage(video, 0, 0);
+}
+// 辨識畫面座標 → 遊戲畫面座標（對應 object-fit: cover）
 function videoToScreen(b) {
-  const vw = video.videoWidth, vh = video.videoHeight;
+  const vw = detCanvas.width, vh = detCanvas.height;
   const s = Math.max(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
   return { x: b.originX * s + ox, y: b.originY * s + oy, w: b.width * s, h: b.height * s };
 }
@@ -126,7 +141,7 @@ function detect(now) {
   if (!detector || video.readyState < 2 || !video.videoWidth) return;
   if (video.currentTime === lastVideoTime || now - lastDetect < 60) return;
   lastVideoTime = video.currentTime; lastDetect = now;
-  try { updateTargets(detector.detectForVideo(video, now).detections, now); } catch (e) { console.warn(e); }
+  try { grabFrame(); updateTargets(detector.detectForVideo(detCanvas, now).detections, now); } catch (e) { console.warn(e); }
 }
 function targetAt(x, y, now) {
   let hit = null;
@@ -444,16 +459,16 @@ function frame(now) {
   shake *= Math.pow(0.86, dt / 16); flash = Math.max(0, flash - dt / 70);
   hitMark = Math.max(0, hitMark - dt / 220); kickAnim = Math.max(0, kickAnim - dt / 120);
   const sx = (Math.random() - 0.5) * shake, sy = -shake * 0.5 + (Math.random() - 0.5) * shake * 0.5;
-  video.style.transform = `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) scale(1.05)`;
+  video.style.transform = `translate(${(rot ? -sy : sx).toFixed(1)}px,${(rot ? sx : sy).toFixed(1)}px) scale(1.05)`;
 
   const aimed = targetAt(W / 2, H / 2, now);
-  $('target-name').textContent = aimed ? `${aimed.name}　${Math.ceil(aimed.hp)}` : '';
 
   ctx.clearRect(0, 0, W, H);
   ctx.save(); ctx.translate(sx, sy);
-  drawTargets(now, aimed); drawHoles(now); drawFloats(now);
+  if (DEBUG) drawTargets(now, aimed);
+  drawHoles(now); drawFloats(now);
   ctx.restore();
-  drawGun(now); drawCrosshair(aimed);
+  drawGun(now); drawCrosshair(DEBUG ? aimed : null);
   if (reloadGun && now >= reloadUntil) { ammo[reloadGun.id] = reloadGun.mag; reloadGun = null; updateHud(); }
   requestAnimationFrame(frame);
 }
@@ -471,6 +486,8 @@ async function start() {
   const btn = $('start-btn'), status = $('status');
   btn.disabled = true; status.style.color = '#cfe'; status.textContent = '正在開啟相機…';
   initAudio(); if (audio && audio.state === 'suspended') audio.resume();
+  // Android：進全螢幕並鎖定橫向；不支援的瀏覽器（如 iPhone Safari）改由介面自行轉向
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).then(() => screen.orientation?.lock?.('landscape')).catch(() => {});
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Insecure' });
     const stream = await navigator.mediaDevices.getUserMedia({

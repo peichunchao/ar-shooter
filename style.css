@@ -5,16 +5,27 @@ html, body {
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   touch-action: none; overscroll-behavior: none;
 }
-#cam, #fx { position: fixed; inset: 0; width: 100%; height: 100%; }
+/* 安全區：介面轉 90° 時，實體的上/右/下/左對應到遊戲畫面的左/上/右/下 */
+:root {
+  --pt: env(safe-area-inset-top, 0px); --pr: env(safe-area-inset-right, 0px);
+  --pb: env(safe-area-inset-bottom, 0px); --pl: env(safe-area-inset-left, 0px);
+}
+:root.rot {
+  --pl: env(safe-area-inset-top, 0px); --pt: env(safe-area-inset-right, 0px);
+  --pr: env(safe-area-inset-bottom, 0px); --pb: env(safe-area-inset-left, 0px);
+}
+#cam { position: fixed; inset: 0; width: 100%; height: 100%; }
+#stage { position: fixed; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; }
+#fx { position: absolute; inset: 0; width: 100%; height: 100%; }
 #cam { object-fit: cover; will-change: transform; }
 #fx { pointer-events: none; }
 
-#hud { position: fixed; inset: 0; font-variant-numeric: tabular-nums; }
+#hud { position: absolute; inset: 0; font-variant-numeric: tabular-nums; }
 #hud[hidden] { display: none; }
 #hud > * { position: absolute; }
 
 #score-box {
-  top: calc(12px + env(safe-area-inset-top)); left: calc(14px + env(safe-area-inset-left));
+  top: calc(12px + var(--pt)); left: calc(14px + var(--pl));
   text-shadow: 0 1px 4px #000;
 }
 #score-box .label { font-size: 11px; letter-spacing: .2em; opacity: .75; }
@@ -22,7 +33,7 @@ html, body {
 #score-box .sub { font-size: 13px; opacity: .9; margin-top: 2px; }
 
 #feed {
-  top: calc(12px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right));
+  top: calc(12px + var(--pt)); right: calc(12px + var(--pr));
   display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none;
 }
 #feed div {
@@ -31,14 +42,8 @@ html, body {
 }
 @keyframes feed { 0% { opacity: 0; transform: translateX(20px); } 8% { opacity: 1; transform: none; } 80% { opacity: 1; } 100% { opacity: 0; } }
 
-#target-name {
-  top: calc(50% + 46px); left: 50%; transform: translateX(-50%);
-  font-size: 14px; font-weight: 700; color: #ff5a5a; text-shadow: 0 1px 4px #000; white-space: nowrap;
-  pointer-events: none;
-}
-
 #ammo-box {
-  right: calc(18px + env(safe-area-inset-right)); bottom: calc(150px + env(safe-area-inset-bottom));
+  right: calc(18px + var(--pr)); bottom: calc(150px + var(--pb));
   text-align: right; text-shadow: 0 1px 4px #000; pointer-events: none;
 }
 #gun-name { font-size: 13px; opacity: .85; }
@@ -47,7 +52,7 @@ html, body {
 .mag { font-size: 16px; opacity: .7; }
 
 #weapons {
-  left: 50%; transform: translateX(-50%); top: calc(10px + env(safe-area-inset-top));
+  left: 50%; transform: translateX(-50%); top: calc(10px + var(--pt));
   display: flex; gap: 4px;
 }
 #weapons button {
@@ -62,21 +67,16 @@ html, body {
 }
 #fire {
   width: 104px; height: 104px; font-size: 18px; background: rgba(220,40,40,.6);
-  right: calc(18px + env(safe-area-inset-right)); bottom: calc(36px + env(safe-area-inset-bottom));
+  right: calc(18px + var(--pr)); bottom: calc(36px + var(--pb));
 }
 #fire.down { background: rgba(255,80,80,.95); transform: scale(.94); }
 #reload {
   width: 68px; height: 68px; font-size: 14px; background: rgba(0,0,0,.5);
-  left: calc(18px + env(safe-area-inset-left)); bottom: calc(54px + env(safe-area-inset-bottom));
-}
-
-@media (orientation: portrait) {
-  #weapons { top: auto; bottom: calc(156px + env(safe-area-inset-bottom)); }
-  #ammo-box { bottom: calc(214px + env(safe-area-inset-bottom)); }
+  left: calc(18px + var(--pl)); bottom: calc(54px + var(--pb));
 }
 
 #start {
-  position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 10px; padding: 24px; text-align: center; background: radial-gradient(circle at 50% 40%, #26303a, #07090b);
 }
 #start h1 { margin: 0; font-size: 34px; letter-spacing: .1em; }
