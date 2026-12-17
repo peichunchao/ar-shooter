@@ -1,43 +1,17 @@
-import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
-
 // ---------- 資料 ----------
-const ZH = {
-  person: '人', bicycle: '腳踏車', car: '汽車', motorcycle: '機車', airplane: '飛機', bus: '公車', train: '火車',
-  truck: '卡車', boat: '船', 'traffic light': '紅綠燈', 'fire hydrant': '消防栓', 'stop sign': '停止標誌',
-  'parking meter': '停車計費器', bench: '長椅', bird: '鳥', cat: '貓', dog: '狗', horse: '馬', sheep: '羊', cow: '牛',
-  elephant: '大象', bear: '熊', zebra: '斑馬', giraffe: '長頸鹿', backpack: '背包', umbrella: '雨傘', handbag: '手提包',
-  tie: '領帶', suitcase: '行李箱', frisbee: '飛盤', skis: '滑雪板', snowboard: '單板滑雪板', 'sports ball': '球',
-  kite: '風箏', 'baseball bat': '球棒', 'baseball glove': '棒球手套', skateboard: '滑板', surfboard: '衝浪板',
-  'tennis racket': '網球拍', bottle: '瓶子', 'wine glass': '酒杯', cup: '杯子', fork: '叉子', knife: '刀子',
-  spoon: '湯匙', bowl: '碗', banana: '香蕉', apple: '蘋果', sandwich: '三明治', orange: '柳橙', broccoli: '花椰菜',
-  carrot: '紅蘿蔔', 'hot dog': '熱狗', pizza: '披薩', donut: '甜甜圈', cake: '蛋糕', chair: '椅子', couch: '沙發',
-  'potted plant': '盆栽', bed: '床', 'dining table': '餐桌', toilet: '馬桶', tv: '電視', laptop: '筆電', mouse: '滑鼠',
-  remote: '遙控器', keyboard: '鍵盤', 'cell phone': '手機', microwave: '微波爐', oven: '烤箱', toaster: '烤麵包機',
-  sink: '水槽', refrigerator: '冰箱', book: '書', clock: '時鐘', vase: '花瓶', scissors: '剪刀', 'teddy bear': '泰迪熊',
-  'hair drier': '吹風機', toothbrush: '牙刷',
-};
-const ANIMALS = new Set(['bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe']);
-const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat']);
-const pointsFor = (c) => (c === 'person' ? 100 : ANIMALS.has(c) ? 150 : VEHICLES.has(c) ? 120 : 50);
-
 // rate: 兩發間隔 ms；spread: 基礎散布 px；bloom: 連射時每發增加的散布；kick: 後座力
 const GUNS = [
-  { id: 'pistol', name: '手槍', mag: 12, dmg: 34, rate: 220, auto: false, pellets: 1, spread: 4, bloom: 5, kick: 7, reload: 1100, len: 0.55, w: 0.6 },
-  { id: 'deagle', name: '沙漠之鷹', mag: 7, dmg: 55, rate: 380, auto: false, pellets: 1, spread: 5, bloom: 14, kick: 17, reload: 1500, len: 0.6, w: 1 },
-  { id: 'smg', name: '衝鋒槍', mag: 30, dmg: 12, rate: 70, auto: true, pellets: 1, spread: 12, bloom: 3, kick: 4, reload: 1600, len: 0.75, w: 0.8 },
-  { id: 'rifle', name: '步槍', mag: 30, dmg: 28, rate: 110, auto: true, pellets: 1, spread: 5, bloom: 6, kick: 9, reload: 2000, len: 1, w: 0.9 },
-  { id: 'ak47', name: 'AK-47', mag: 30, dmg: 36, rate: 100, auto: true, pellets: 1, spread: 6, bloom: 8, kick: 12, reload: 2300, len: 1, w: 1 },
-  { id: 'shotgun', name: '霰彈槍', mag: 6, dmg: 14, rate: 800, auto: false, pellets: 8, spread: 55, bloom: 0, kick: 22, reload: 2400, len: 0.95, w: 1.1 },
+  { id: 'pistol', name: '手槍', mag: 12, dmg: 34, rate: 220, auto: false, pellets: 1, spread: 4, bloom: 5, kick: 7, reload: 1100, w: 0.6 },
+  { id: 'smg', name: '衝鋒槍', mag: 30, dmg: 12, rate: 70, auto: true, pellets: 1, spread: 12, bloom: 3, kick: 4, reload: 1600, w: 0.8 },
+  { id: 'rifle', name: '步槍', mag: 30, dmg: 28, rate: 110, auto: true, pellets: 1, spread: 5, bloom: 6, kick: 9, reload: 2000, w: 0.9 },
+  { id: 'mg', name: '機關槍', mag: 100, dmg: 20, rate: 85, auto: true, pellets: 1, spread: 9, bloom: 2.5, kick: 7, reload: 3600, w: 1.1 },
+  { id: 'shotgun', name: '散彈槍', mag: 6, dmg: 14, rate: 800, auto: false, pellets: 8, spread: 55, bloom: 0, kick: 22, reload: 2400, w: 1.1 },
 ];
 
 // ---------- 狀態 ----------
 const $ = (id) => document.getElementById(id);
 const video = $('cam'), canvas = $('fx'), ctx = canvas.getContext('2d'), stage = $('stage');
-const DEBUG = new URLSearchParams(location.search).has('debug');   // 網址加 ?debug 可顯示辨識框
-const detCanvas = document.createElement('canvas'), detCtx = detCanvas.getContext('2d', { willReadFrequently: false });
 let W = 0, H = 0, dpr = 1, rot = false;   // rot：裝置是直向（例如開了直向鎖定），介面轉 90° 以橫向呈現
-let detector = null, lastDetect = 0, lastVideoTime = -1;
-let targets = [], nextId = 1;
 let holes = [], floats = [];
 let gun = GUNS[0], ammo = Object.fromEntries(GUNS.map((g) => [g.id, g.mag]));
 let firing = false, triggerFresh = false, lastShot = 0, reloadUntil = 0, bloom = 0;
@@ -70,10 +44,9 @@ function thump(from, to, dur, vol) {
 }
 const SFX = {
   pistol: () => { noise(0.12, 3200, 0.5); thump(220, 60, 0.1, 0.5); },
-  deagle: () => { noise(0.22, 2200, 0.75); thump(170, 40, 0.18, 0.8); },
-  ak47: () => { noise(0.18, 2000, 0.65); thump(150, 40, 0.16, 0.7); },
   smg: () => { noise(0.07, 4200, 0.35); thump(260, 90, 0.06, 0.3); },
   rifle: () => { noise(0.16, 2600, 0.55); thump(180, 45, 0.14, 0.6); },
+  mg: () => { noise(0.13, 2300, 0.6); thump(160, 42, 0.12, 0.65); },
   shotgun: () => { noise(0.35, 1500, 0.8); thump(140, 35, 0.25, 0.8); },
   empty: () => noise(0.03, 5000, 0.2, 'highpass'),
   reload: () => { noise(0.04, 3000, 0.3, 'highpass'); setTimeout(() => noise(0.06, 1800, 0.35, 'bandpass'), 350); },
@@ -91,14 +64,6 @@ function resize() {
   document.documentElement.classList.toggle('rot', rot);
   canvas.width = W * dpr; canvas.height = H * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-}
-// 把相機畫面縮小（必要時轉正）後交給辨識模型，回傳是否成功
-function grabFrame() {
-  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 640 / Math.max(vw, vh));
-  const dw = Math.round((rot ? vh : vw) * k), dh = Math.round((rot ? vw : vh) * k);
-  if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
-  if (rot) detCtx.setTransform(0, -k, k, 0, 0, vw * k); else detCtx.setTransform(k, 0, 0, k, 0, 0);
-  detCtx.drawImage(video, 0, 0);
 }
 // ---------- 鏡頭轉動追蹤 ----------
 // 把相機畫面縮小，拿畫面中央區塊與參考畫格比對，量出中央移動了幾個像素，換算成鏡頭轉了幾度。
@@ -180,7 +145,6 @@ function trackMotion() {
     next = [flowShift[0] + flowVel[0] * 0.8, flowShift[1] + flowVel[1] * 0.8];   // 畫面沒有紋理可比對：沿用上一格的速度並逐漸減速
   }
   flowVel = [next[0] - flowShift[0], next[1] - flowShift[1]];
-  for (const t of targets) { t.box.x += flowVel[0] * s; t.box.y += flowVel[1] * s; }   // 兩次辨識之間，目標框也跟著鏡頭移動
   flowShift = next;
 
   // 中央位移 → 相對參考畫格的轉動（a：左右，b：上下）→ 目前鏡頭朝向
@@ -190,59 +154,6 @@ function trackMotion() {
   if (Math.abs(flowShift[0]) > fw * 0.17 || Math.abs(flowShift[1]) > fh * 0.17) {   // 轉太遠就換新的參考畫格
     camRef = camM; flowRef = cur; flowRefC = curC; flowShift = [0, 0];
   }
-}
-
-// 辨識畫面座標 → 遊戲畫面座標（對應 object-fit: cover）
-function videoToScreen(b) {
-  const vw = detCanvas.width, vh = detCanvas.height;
-  const s = Math.max(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
-  return { x: b.originX * s + ox, y: b.originY * s + oy, w: b.width * s, h: b.height * s };
-}
-
-// ---------- 辨識與追蹤 ----------
-function iou(a, b) {
-  const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
-  const x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
-  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
-  return inter / (a.w * a.h + b.w * b.h - inter || 1);
-}
-function updateTargets(dets, now) {
-  const used = new Set();
-  for (const d of dets) {
-    const cat = d.categories[0];
-    if (!cat || !d.boundingBox) continue;
-    const box = videoToScreen(d.boundingBox);
-    let best = null, bestScore = 0.2;
-    for (const t of targets) {
-      if (used.has(t) || t.cls !== cat.categoryName) continue;
-      const s = iou(t.box, box);
-      if (s > bestScore) { best = t; bestScore = s; }
-    }
-    if (best) {
-      const k = 0.55;
-      for (const p of ['x', 'y', 'w', 'h']) best.box[p] += (box[p] - best.box[p]) * k;
-      best.seen = now; used.add(best);
-    } else {
-      const t = { id: nextId++, cls: cat.categoryName, name: ZH[cat.categoryName] || cat.categoryName, box, hp: 100, seen: now, deadUntil: 0 };
-      targets.push(t); used.add(t);
-    }
-  }
-  targets = targets.filter((t) => now - t.seen < 900);
-}
-function detect(now) {
-  if (!detector || video.readyState < 2 || !video.videoWidth) return;
-  if (video.currentTime === lastVideoTime || now - lastDetect < 60) return;
-  lastVideoTime = video.currentTime; lastDetect = now;
-  try { grabFrame(); updateTargets(detector.detectForVideo(detCanvas, now).detections, now); } catch (e) { console.warn(e); }
-}
-function targetAt(x, y, now) {
-  let hit = null;
-  for (const t of targets) {
-    const b = t.box;
-    if (now < t.deadUntil || x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h) continue;
-    if (!hit || b.w * b.h < hit.box.w * hit.box.h) hit = t; // 重疊時取較小（較前景）的
-  }
-  return hit;
 }
 
 // ---------- 射擊 ----------
@@ -261,31 +172,13 @@ function shoot(now) {
   for (let i = 0; i < gun.pellets; i++) {
     const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * r;
     const x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
-    const t = targetAt(x, y, now);
-    if (t) { anyHit = true; damage(t, gun.dmg, x, y, now); }
-    addHole(x, y, now);
+    const h = targetAt(x, y);
+    if (h) { anyHit = true; hitTarget(h, x, y, now); } else addHole(x, y, now);
   }
   if (anyHit) hitMark = 1;
   bloom = Math.min(bloom + gun.bloom, 40);
   if (holes.length > 400) holes.splice(0, holes.length - 400);
   updateHud();
-}
-function damage(t, dmg, x, y, now) {
-  if (now < t.deadUntil) return;
-  t.hp -= dmg;
-  floats.push({ x, y, text: String(dmg), born: now, color: '#fff' });
-  if (t.hp <= 0) {
-    const pts = pointsFor(t.cls);
-    score += pts; kills++;
-    t.deadUntil = now + 4000; t.hp = 100;
-    floats.push({ x: t.box.x + t.box.w / 2, y: t.box.y + t.box.h / 2, text: `+${pts}`, born: now, color: '#ffd23f', big: true });
-    SFX.kill();
-    if (navigator.vibrate) navigator.vibrate([30, 40, 60]);
-    const el = document.createElement('div');
-    el.textContent = `${gun.name} ▸ ${t.name}`;
-    $('feed').prepend(el); setTimeout(() => el.remove(), 3500);
-    while ($('feed').children.length > 5) $('feed').lastChild.remove();
-  }
 }
 function reload(now) {
   if (now < reloadUntil || ammo[gun.id] === gun.mag) return;
@@ -310,28 +203,6 @@ function updateHud() {
 }
 
 // ---------- 繪圖 ----------
-function drawTargets(now, aimed) {
-  for (const t of targets) {
-    const b = t.box, dead = now < t.deadUntil, on = t === aimed;
-    const c = dead ? 'rgba(160,160,160,.7)' : on ? '#ff4d4d' : 'rgba(120,255,160,.8)';
-    const L = Math.min(18, b.w / 4, b.h / 4);
-    ctx.strokeStyle = c; ctx.lineWidth = on ? 3 : 2; ctx.beginPath();
-    for (const [x, y, sx, sy] of [[b.x, b.y, 1, 1], [b.x + b.w, b.y, -1, 1], [b.x, b.y + b.h, 1, -1], [b.x + b.w, b.y + b.h, -1, -1]]) {
-      ctx.moveTo(x + sx * L, y); ctx.lineTo(x, y); ctx.lineTo(x, y + sy * L);
-    }
-    ctx.stroke();
-    ctx.font = '600 12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-    const label = dead ? `${t.name}（已擊倒）` : t.name;
-    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(b.x, b.y - 26, ctx.measureText(label).width + 8, 18);
-    ctx.fillStyle = c; ctx.fillText(label, b.x + 4, b.y - 10);
-    if (!dead) {
-      const bw = Math.max(b.w, 60);
-      ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(b.x, b.y - 7, bw, 5);
-      ctx.fillStyle = t.hp > 50 ? '#5dff8a' : t.hp > 25 ? '#ffd23f' : '#ff4d4d';
-      ctx.fillRect(b.x, b.y - 7, bw * Math.max(t.hp, 0) / 100, 5);
-    }
-  }
-}
 // ---------- 彈孔 ----------
 // 預先畫好幾種彈痕貼圖：焦黑暈、崩裂的淺色缺口、放射狀裂紋、不規則的深色孔洞
 const HOLE_LIFE = 6000, DECAL_PX = 96, DECALS = [];
@@ -426,14 +297,6 @@ const MODELS = {
     [METAL, 6.5, R(0, -10, 100, 17)],
     [BLACK, 1.2, R(91, -13, 5, 3)], [BLACK, 1.6, R(3, -13, 6, 3), -4], [BLACK, 1.6, R(3, -13, 6, 3), 4],
   ] },
-  deagle: { L: 120, gx: 20, k: 0.0028, pos: [0.115, -0.1, 0.36], grip: 'pistol', parts: [
-    [BLACK, 6.5, [[6, 14], [38, 14], [30, 72], [-4, 72], [0, 34]]],
-    [STEEL_D, 6.5, [[2, 6], [120, 6], [120, 12], [66, 17], [4, 17]]],
-    [STEEL, 7.5, R(0, -12, 62, 19)],
-    [STEEL, 6.5, [[62, -12], [120, -9], [120, 6], [62, 7]]],
-    [STEEL_D, 3, R(62, -15, 56, 3)],
-    [BLACK, 1.3, R(111, -19, 5, 4)], [BLACK, 1.8, R(3, -16, 7, 4), -4.5], [BLACK, 1.8, R(3, -16, 7, 4), 4.5],
-  ] },
   smg: { L: 150, gx: 35, k: 0.0027, pos: [0.125, -0.1, 0.32], grip: 120, parts: [
     [BLACK, 1.3, R(-45, -6, 67, 3), -6], [BLACK, 1.3, R(-45, -6, 67, 3), 6], [BLACK, 7.5, R(-49, -8, 4, 30)],
     [DARK, 4, [[60, 11], [77, 11], [73, 74], [56, 74]]],
@@ -451,14 +314,17 @@ const MODELS = {
     [BLACK, 1.6, [[70, -16], [84, -16], [82, -24], [72, -24]], -4], [BLACK, 1.6, [[70, -16], [84, -16], [82, -24], [72, -24]], 4],
     [BLACK, 1.5, [[196, -10], [206, -10], [203, -25], [199, -25]]],
   ] },
-  ak47: { L: 250, gx: 78, k: 0.0027, pos: [0.125, -0.1, 0.3], grip: 170, parts: [
-    [WOOD, 6, [[62, -8], [0, -2], [-8, 26], [6, 28], [30, 10], [62, 8]]],
-    [DARK, 4.5, [[112, 11], [136, 11], [150, 34], [160, 56], [168, 78], [144, 86], [138, 60], [128, 36]]],
-    [WOOD_D, 5.5, [[70, 11], [88, 11], [80, 48], [62, 48]]],
-    [DARK, 3, R(200, -3, 50, 6)], [DARK, 3, R(150, -13, 64, 5)], [BLACK, 4, R(207, -13, 9, 16)],
-    [BLACK, 4, R(226, -5, 11, 8)], [BLACK, 1.5, [[228, -5], [236, -5], [234, -23], [230, -23]]],
-    [WOOD, 8.5, R(142, -2, 58, 13)], [WOOD, 6.5, R(146, -15, 50, 8)],
-    [METAL, 7, R(60, -11, 84, 22)], [DARK, 6, R(64, -14, 76, 4)], [BLACK, 4, R(138, -19, 9, 5)],
+  mg: { L: 270, gx: 74, k: 0.0027, pos: [0.125, -0.1, 0.3], grip: 180, parts: [
+    [POLY, 6.5, [[62, -10], [0, -9], [-6, 28], [10, 28], [28, 11], [62, 11]]],
+    ['#3f4a33', 10, R(102, 13, 38, 30)], [DARK, 10.5, R(100, 11, 42, 4)],                    // 彈藥箱
+    [BLACK, 5.5, [[66, 12], [84, 12], [76, 52], [57, 52]]],
+    [DARK, 3.4, R(150, -4, 120, 8)], [BLACK, 5, R(256, -6.5, 14, 13)],                       // 重型槍管、槍口
+    [POLY, 8, R(150, -10, 62, 18)],                                                          // 護木
+    [BLACK, 1.5, R(214, 6, 44, 3), -6], [BLACK, 1.5, R(214, 6, 44, 3), 6],                   // 收起的兩腳架
+    [METAL, 8.5, R(60, -14, 92, 27)], [DARK, 7, R(64, -18, 84, 4)],                          // 機匣、上蓋
+    [BLACK, 1.6, R(96, -30, 3, 12), 0], [BLACK, 1.6, R(134, -30, 3, 12), 0], [BLACK, 2, R(94, -32, 46, 3)],   // 提把
+    [BLACK, 1.6, R(68, -24, 8, 6), -4], [BLACK, 1.6, R(68, -24, 8, 6), 4],
+    [BLACK, 1.5, [[206, -10], [216, -10], [213, -26], [209, -26]]],
   ] },
   shotgun: { L: 230, gx: 66, k: 0.0027, pos: [0.125, -0.1, 0.3], grip: 170, parts: [
     [WOOD, 6.5, [[56, -9], [-8, -3], [-14, 28], [2, 28], [26, 13], [44, 22], [56, 12]]],
@@ -574,12 +440,115 @@ function drawGun(now) {
   }
 }
 
+// ---------- 虛擬標靶 ----------
+// 標靶記錄的是世界中的方向，和彈孔一樣會停在場景的固定位置；命中與否是純幾何計算。
+const MAX_TARGETS = 3;
+const CENTER_TEST = location.search.includes('centertest');   // 自動測試用：標靶出現在準星附近
+const SPREAD_A = CENTER_TEST ? 0.03 : 0.8, SPREAD_B = CENTER_TEST ? 0.03 : 0.3;
+let targetsOn = true, vts = [], shards = [], nextSpawn = 0;
+function camFromWorld(w) {
+  const m = camM;
+  return [m[0] * w[0] + m[1] * w[1] + m[2] * w[2], m[3] * w[0] + m[4] * w[1] + m[5] * w[2], m[6] * w[0] + m[7] * w[1] + m[8] * w[2]];
+}
+function spawnTarget(now) {
+  for (let tries = 0; tries < 20; tries++) {
+    const a = (Math.random() * 2 - 1) * SPREAD_A, b = (Math.random() * 2 - 1) * SPREAD_B;          // 以目前視線為中心，左右 ±46°、上下 ±17°
+    const dc = [Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b)];
+    if (!CENTER_TEST && dc[2] > Math.cos(0.2)) continue;                                                  // 不要直接出現在準星上
+    const m = camM, dir = [m[0] * dc[0] + m[3] * dc[1] + m[6] * dc[2], m[1] * dc[0] + m[4] * dc[1] + m[7] * dc[2], m[2] * dc[0] + m[5] * dc[1] + m[8] * dc[2]];
+    if (!CENTER_TEST && vts.some((t) => v3.dot(t.dir, dir) > Math.cos(0.24))) continue;                   // 與其他標靶保持距離
+    vts.push({ dir, rad: 0.045 + Math.random() * 0.04, hp: 100, born: now, life: 9000 + Math.random() * 4000, hitAt: 0, marks: [] });
+    return;
+  }
+}
+function updateTargets(now) {
+  if (!targetsOn) return;
+  vts = vts.filter((t) => now - t.born < t.life);
+  if (vts.length < MAX_TARGETS && now > nextSpawn) { spawnTarget(now); nextSpawn = now + 700; }
+}
+// 螢幕上的一點打中哪個標靶；frac 為離靶心的比例（0 = 正中，1 = 邊緣）
+function targetAt(x, y) {
+  if (!targetsOn) return null;
+  const r = v3.norm(worldFromScreen(x, y)); let best = null;
+  for (const t of vts) {
+    const frac = Math.acos(Math.max(-1, Math.min(1, v3.dot(r, t.dir)))) / t.rad;
+    if (frac < 1 && (!best || frac < best.frac)) best = { t, frac };
+  }
+  return best;
+}
+function hitTarget(h, x, y, now) {
+  const t = h.t, bull = h.frac < 0.22, mult = bull ? 3 : h.frac < 0.55 ? 1.6 : 1, d = Math.round(gun.dmg * mult);
+  const p = screenFromWorld(t.dir), rpx = getFocal() * Math.tan(t.rad);
+  if (p) t.marks.push([(x - p[0]) / rpx, (y - p[1]) / rpx]);
+  t.hp -= d; t.hitAt = now; score += d;
+  floats.push({ x, y, text: String(d), born: now, color: bull ? '#ffd23f' : '#fff' });
+  noise(0.035, 5500, 0.22, 'highpass');
+  if (t.hp > 0) return;
+  const left = 1 - (now - t.born) / t.life, bonus = 50 + Math.round(50 * left) + Math.round(((0.085 - t.rad) / 0.04) * 30);   // 越快、靶越小加分越多
+  score += bonus; kills++;
+  if (p) floats.push({ x: p[0], y: p[1], text: `+${bonus}`, born: now, color: '#ffd23f', big: true });
+  vts.splice(vts.indexOf(t), 1); shards.push({ dir: t.dir, rad: t.rad, born: now }); nextSpawn = now + 500;
+  SFX.kill(); if (navigator.vibrate) navigator.vibrate([30, 40, 60]);
+  const el = document.createElement('div'); el.textContent = `${gun.name} ▸ 標靶 +${bonus}`;
+  $('feed').prepend(el); setTimeout(() => el.remove(), 3500);
+  while ($('feed').children.length > 5) $('feed').lastChild.remove();
+}
+const RINGS = [[1, '#f4f1ea'], [0.78, '#d7332e'], [0.55, '#f4f1ea'], [0.38, '#d7332e'], [0.22, '#ffd23f']];
+function drawTargets(now) {
+  if (!targetsOn) return;
+  const f = getFocal();
+  for (const t of vts) {
+    const p = screenFromWorld(t.dir), age = now - t.born, left = 1 - age / t.life;
+    const rpx = f * Math.tan(t.rad) * Math.min(1, age / 180) * Math.min(1, (t.life - age) / 250);
+    if (p && p[0] > -rpx && p[0] < W + rpx && p[1] > -rpx && p[1] < H + rpx) {
+      ctx.save(); ctx.translate(p[0], p[1]);
+      ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
+      ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(0, 0, rpx * 1.06, 0, 7); ctx.fill();
+      ctx.shadowColor = 'transparent';
+      for (const [k, col] of RINGS) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, 0, rpx * k, 0, 7); ctx.fill(); }
+      ctx.fillStyle = '#111'; for (const mk of t.marks) { ctx.beginPath(); ctx.arc(mk[0] * rpx, mk[1] * rpx, Math.max(1.5, rpx * 0.06), 0, 7); ctx.fill(); }
+      if (now - t.hitAt < 90) { ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.beginPath(); ctx.arc(0, 0, rpx * 1.06, 0, 7); ctx.fill(); }
+      ctx.strokeStyle = left > 0.5 ? '#5dff8a' : left > 0.25 ? '#ffd23f' : '#ff4d4d'; ctx.lineWidth = 3; ctx.lineCap = 'round';   // 剩餘時間
+      ctx.beginPath(); ctx.arc(0, 0, rpx * 1.06 + 6, -Math.PI / 2, -Math.PI / 2 + 6.283 * left); ctx.stroke();
+      if (t.hp < 100) {                                                                    // 耐久
+        const bw = rpx * 1.6; ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(-bw / 2, rpx * 1.06 + 13, bw, 4);
+        ctx.fillStyle = '#ffd23f'; ctx.fillRect(-bw / 2, rpx * 1.06 + 13, (bw * Math.max(0, t.hp)) / 100, 4);
+      }
+      ctx.restore();
+    } else {                                                                               // 不在畫面內：在邊緣畫箭頭指引
+      const c = camFromWorld(t.dir); let dx = c[0], dy = c[1]; const l = Math.hypot(dx, dy);
+      if (l < 1e-6) { dx = 1; dy = 0; } else { dx /= l; dy /= l; }
+      const k = Math.min((W / 2 - 34) / Math.max(1e-6, Math.abs(dx)), (H / 2 - 34) / Math.max(1e-6, Math.abs(dy)));
+      ctx.save(); ctx.translate(W / 2 + dx * k, H / 2 + dy * k); ctx.rotate(Math.atan2(dy, dx));
+      ctx.globalAlpha = 0.6 + 0.4 * Math.sin(now / 150); ctx.fillStyle = '#ffd23f'; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-8, -11); ctx.lineTo(-3, 0); ctx.lineTo(-8, 11); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+  }
+  shards = shards.filter((s) => now - s.born < 380);                                        // 擊破的碎片
+  for (const s of shards) {
+    const p = screenFromWorld(s.dir); if (!p) continue;
+    const t = (now - s.born) / 380, rpx = f * Math.tan(s.rad);
+    ctx.save(); ctx.translate(p[0], p[1]); ctx.globalAlpha = 1 - t;
+    for (let i = 0; i < 9; i++) {
+      const a = i * 0.698 + 0.3, d = rpx * (0.4 + t * 1.6);
+      ctx.save(); ctx.translate(Math.cos(a) * d, Math.sin(a) * d + t * t * 30); ctx.rotate(a + t * 4);
+      ctx.fillStyle = i % 2 ? '#d7332e' : '#f4f1ea'; ctx.fillRect(-rpx * 0.22, -rpx * 0.14, rpx * 0.44, rpx * 0.28); ctx.restore();
+    }
+    ctx.restore();
+  }
+}
+function setTargets(on) {
+  targetsOn = on; if (!on) { vts = []; shards = []; }
+  const b = $('targets-toggle'); b.textContent = on ? '標靶：開' : '標靶：關'; b.classList.toggle('off', !on);
+}
+
 // ---------- 主迴圈 ----------
 let prev = 0;
 function frame(now) {
   if (!running) return;
   const dt = Math.min(50, now - prev); prev = now;
-  trackMotion(); detect(now);
+  trackMotion(); updateTargets(now);
   if (firing) shoot(now);
   triggerFresh = false;
 
@@ -589,27 +558,18 @@ function frame(now) {
   const sx = (Math.random() - 0.5) * shake, sy = -shake * 0.5 + (Math.random() - 0.5) * shake * 0.5;
   video.style.transform = `translate(${(rot ? -sy : sx).toFixed(1)}px,${(rot ? sx : sy).toFixed(1)}px) scale(1.05)`;
 
-  const aimed = targetAt(W / 2, H / 2, now);
+  const aimed = targetAt(W / 2, H / 2);
 
   ctx.clearRect(0, 0, W, H);
   ctx.save(); ctx.translate(sx, sy);
-  if (DEBUG) drawTargets(now, aimed);
-  drawHoles(now); drawFloats(now);
+  drawHoles(now); drawTargets(now); drawFloats(now);
   ctx.restore();
-  drawGun(now); drawCrosshair(DEBUG ? aimed : null);
+  drawGun(now); drawCrosshair(aimed);
   if (reloadGun && now >= reloadUntil) { ammo[reloadGun.id] = reloadGun.mag; reloadGun = null; updateHud(); }
   requestAnimationFrame(frame);
 }
 
 // ---------- 啟動 ----------
-async function loadDetector() {
-  const fileset = await FilesetResolver.forVisionTasks('./vendor/wasm');
-  const make = (delegate) => ObjectDetector.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: './models/efficientdet_lite0.tflite', delegate },
-    runningMode: 'VIDEO', scoreThreshold: 0.35, maxResults: 12,
-  });
-  try { return await make('GPU'); } catch (e) { console.warn('GPU 失敗，改用 CPU', e); return make('CPU'); }
-}
 async function start() {
   const btn = $('start-btn'), status = $('status');
   btn.disabled = true; status.style.color = '#cfe'; status.textContent = '正在開啟相機…';
@@ -629,11 +589,6 @@ async function start() {
       : e.name === 'NotFoundError' ? '找不到相機裝置。' : `無法開啟相機：${e.message || e.name}`;
     btn.disabled = false; return;
   }
-  status.textContent = '正在載入辨識模型（約 16 MB，第一次較久）…';
-  try { detector = await loadDetector(); } catch (e) {
-    console.error(e); status.style.color = '';
-    status.textContent = '辨識模型載入失敗，請檢查網路後重新整理。'; btn.disabled = false; return;
-  }
   $('start').remove(); $('hud').hidden = false;
   resize(); updateHud(); running = true; prev = performance.now(); requestAnimationFrame(frame);
 }
@@ -650,12 +605,14 @@ function bind() {
   fire.addEventListener('pointerdown', (e) => { fire.setPointerCapture?.(e.pointerId); down(e); });
   fire.addEventListener('pointerup', up); fire.addEventListener('pointercancel', up); fire.addEventListener('lostpointercapture', up);
   $('reload').addEventListener('pointerdown', (e) => { e.preventDefault(); reload(performance.now()); });
+  $('targets-toggle').addEventListener('pointerdown', (e) => { e.preventDefault(); setTargets(!targetsOn); });
   $('start-btn').addEventListener('click', start);
   // 桌機測試用：空白鍵開火、1–4 切槍、R 換彈
   addEventListener('keydown', (e) => {
     if (e.code === 'Space' && !e.repeat) { firing = true; triggerFresh = true; }
-    else if (e.key >= '1' && e.key <= '6') selectGun(+e.key - 1);
+    else if (e.key >= '1' && e.key <= '5') selectGun(+e.key - 1);
     else if (e.key === 'r' || e.key === 'R') reload(performance.now());
+    else if (e.key === 't' || e.key === 'T') setTargets(!targetsOn);
   });
   addEventListener('keyup', (e) => { if (e.code === 'Space') firing = false; });
   addEventListener('resize', resize); addEventListener('orientationchange', () => setTimeout(resize, 200));
