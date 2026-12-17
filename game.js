@@ -23,8 +23,10 @@ const pointsFor = (c) => (c === 'person' ? 100 : ANIMALS.has(c) ? 150 : VEHICLES
 // rate: 兩發間隔 ms；spread: 基礎散布 px；bloom: 連射時每發增加的散布；kick: 後座力
 const GUNS = [
   { id: 'pistol', name: '手槍', mag: 12, dmg: 34, rate: 220, auto: false, pellets: 1, spread: 4, bloom: 5, kick: 7, reload: 1100, len: 0.55, w: 0.6 },
+  { id: 'deagle', name: '沙漠之鷹', mag: 7, dmg: 55, rate: 380, auto: false, pellets: 1, spread: 5, bloom: 14, kick: 17, reload: 1500, len: 0.6, w: 1 },
   { id: 'smg', name: '衝鋒槍', mag: 30, dmg: 12, rate: 70, auto: true, pellets: 1, spread: 12, bloom: 3, kick: 4, reload: 1600, len: 0.75, w: 0.8 },
   { id: 'rifle', name: '步槍', mag: 30, dmg: 28, rate: 110, auto: true, pellets: 1, spread: 5, bloom: 6, kick: 9, reload: 2000, len: 1, w: 0.9 },
+  { id: 'ak47', name: 'AK-47', mag: 30, dmg: 36, rate: 100, auto: true, pellets: 1, spread: 6, bloom: 8, kick: 12, reload: 2300, len: 1, w: 1 },
   { id: 'shotgun', name: '霰彈槍', mag: 6, dmg: 14, rate: 800, auto: false, pellets: 8, spread: 55, bloom: 0, kick: 22, reload: 2400, len: 0.95, w: 1.1 },
 ];
 
@@ -66,6 +68,8 @@ function thump(from, to, dur, vol) {
 }
 const SFX = {
   pistol: () => { noise(0.12, 3200, 0.5); thump(220, 60, 0.1, 0.5); },
+  deagle: () => { noise(0.22, 2200, 0.75); thump(170, 40, 0.18, 0.8); },
+  ak47: () => { noise(0.18, 2000, 0.65); thump(150, 40, 0.16, 0.7); },
   smg: () => { noise(0.07, 4200, 0.35); thump(260, 90, 0.06, 0.3); },
   rifle: () => { noise(0.16, 2600, 0.55); thump(180, 45, 0.14, 0.6); },
   shotgun: () => { noise(0.35, 1500, 0.8); thump(140, 35, 0.25, 0.8); },
@@ -142,7 +146,7 @@ function shoot(now) {
   if (!gun.auto && !triggerFresh) return;
   lastShot = now; ammo[gun.id]--;
   SFX[gun.id]();
-  if (navigator.vibrate) navigator.vibrate(gun.id === 'shotgun' ? 60 : 18);
+  if (navigator.vibrate) navigator.vibrate(gun.kick > 15 ? 60 : 18);
   shake = Math.min(shake + gun.kick, 30); flash = 1; kickAnim = 1;
 
   const cx = W / 2, cy = H / 2, r = gun.spread + bloom;
@@ -299,6 +303,47 @@ const GUN_ART = {
     box(92, -13, 4, 3, DARK, null); box(3, -13, 6, 3, DARK, null);                           // 準星、照門
     box(97, -4, 3, 7, '#000', null);                                                         // 槍口
   } },
+  deagle: { L: 120, size: 0.72, draw() {
+    const STEEL = '#8d96a0';
+    poly([[6, 14], [38, 14], [30, 72], [-4, 72], [0, 34]], shade(14, 72, '#2a2d31'));       // 握把
+    lines(6, 28, 5, 28, 66, 'rgba(255,255,255,.08)');
+    box(-3, 70, 34, 5, DARK);                                                                // 彈匣底板
+    guard(38, 15, 26, 16);
+    poly([[2, 6], [120, 6], [120, 12], [66, 17], [4, 17]], shade(6, 17, '#6f7780'));         // 槍身下框（延伸到槍口）
+    box(0, -12, 62, 19, shade(-12, 7, STEEL));                                               // 滑套後段
+    lines(6, 24, 3.2, -10, 5);                                                               // 防滑紋
+    poly([[62, -12], [120, -9], [120, 6], [62, 7]], shade(-12, 7, STEEL));                   // 固定式重型槍管
+    box(62, -15, 56, 3, '#6f7780');                                                          // 槍管上方導軌
+    lines(66, 114, 6, -15, -12, 'rgba(0,0,0,.4)');
+    ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(62, -12); ctx.lineTo(62, 7); ctx.moveTo(66, -2); ctx.lineTo(118, -1); ctx.stroke();
+    ctx.fillStyle = DARK; ctx.beginPath(); ctx.arc(30, 10, 2.5, 0, 7); ctx.fill();           // 保險
+    box(112, -19, 4, 4, DARK, null); box(3, -16, 7, 4, DARK, null);                          // 準星、照門
+    box(117, -6, 3, 9, '#000', null);                                                        // 槍口
+  } },
+  ak47: { L: 250, size: 1.22, draw() {
+    poly([[62, -8], [0, -2], [-8, 26], [6, 28], [30, 10], [62, 8]], shade(-8, 28, WOOD));    // 木槍托
+    ctx.strokeStyle = WOOD_D; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(4, 6); ctx.lineTo(54, -1); ctx.stroke();
+    box(-10, -2, 4, 30, '#1a1a1a');                                                          // 托底板
+    ctx.beginPath(); ctx.moveTo(112, 11); ctx.lineTo(136, 11);                               // 香蕉形彎彈匣
+    ctx.quadraticCurveTo(156, 40, 168, 78); ctx.lineTo(144, 86); ctx.quadraticCurveTo(134, 46, 112, 11); ctx.closePath();
+    ctx.fillStyle = shade(11, 86, '#3a3f45'); ctx.fill(); ctx.strokeStyle = EDGE; ctx.lineWidth = 0.8; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(126, 26); ctx.lineTo(146, 22); ctx.moveTo(136, 48); ctx.lineTo(157, 43); ctx.moveTo(142, 68); ctx.lineTo(164, 62); ctx.stroke();
+    poly([[70, 11], [88, 11], [80, 48], [62, 48]], shade(11, 48, WOOD));                     // 木握把
+    guard(88, 12, 22, 13);
+    box(200, -3, 50, 6, shade(-3, 3, '#5a626c'));                                            // 槍管
+    poly([[241, -5], [250, -3], [250, 4], [241, 5]], '#33383f');                             // 斜切槍口
+    box(150, -13, 64, 5, shade(-13, -8, '#5a626c'));                                         // 導氣管
+    poly([[207, -13], [216, -13], [216, 3], [207, 3]], '#33383f');                           // 導氣箍
+    poly([[226, -3], [237, -3], [235, -23], [229, -23]], DARK);                              // 準星座
+    box(142, -2, 58, 13, shade(-2, 11, WOOD)); lines(150, 194, 22, 1, 8, WOOD_D);            // 下護木
+    box(146, -15, 50, 8, shade(-15, -7, WOOD));                                              // 上護木
+    box(60, -11, 84, 22, shade(-11, 11, METAL));                                             // 機匣
+    box(64, -14, 76, 4, '#33383f');                                                          // 防塵蓋
+    box(104, -6, 24, 6, DARK, null); box(128, -5, 9, 3, '#9aa4af', null);                    // 拋殼口、拉柄
+    ctx.strokeStyle = '#1c2025'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(74, 2); ctx.lineTo(100, 6); ctx.stroke(); // 快慢機
+    box(138, -19, 9, 5, DARK, null);                                                         // 表尺
+    box(247, -3, 3, 6, '#000', null);
+  } },
   smg: { L: 150, size: 0.8, draw() {
     ctx.strokeStyle = '#1b1d20'; ctx.lineWidth = 4; ctx.lineJoin = 'round';                  // 折疊槍托
     ctx.beginPath(); ctx.moveTo(22, -5); ctx.lineTo(-45, -5); ctx.lineTo(-45, 22); ctx.lineTo(-38, 22); ctx.moveTo(-45, 6); ctx.lineTo(22, 6); ctx.stroke();
@@ -449,7 +494,7 @@ function bind() {
   // 桌機測試用：空白鍵開火、1–4 切槍、R 換彈
   addEventListener('keydown', (e) => {
     if (e.code === 'Space' && !e.repeat) { firing = true; triggerFresh = true; }
-    else if (e.key >= '1' && e.key <= '4') selectGun(+e.key - 1);
+    else if (e.key >= '1' && e.key <= '6') selectGun(+e.key - 1);
     else if (e.key === 'r' || e.key === 'R') reload(performance.now());
   });
   addEventListener('keyup', (e) => { if (e.code === 'Space') firing = false; });
