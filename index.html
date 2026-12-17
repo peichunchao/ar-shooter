@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>實境射擊場</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="fx"></canvas>
+
+<div id="hud" hidden>
+  <div id="score-box">
+    <div class="label">分數</div>
+    <div id="score">0</div>
+    <div class="sub">擊倒 <span id="kills">0</span></div>
+  </div>
+  <div id="feed"></div>
+  <div id="target-name"></div>
+
+  <div id="ammo-box">
+    <div id="gun-name"></div>
+    <div><span id="ammo">0</span><span class="mag"> / <span id="mag">0</span></span></div>
+  </div>
+
+  <div id="weapons"></div>
+  <button id="reload" type="button">換彈</button>
+  <button id="fire" type="button" aria-label="開火">開火</button>
+</div>
+
+<div id="start">
+  <h1>實境射擊場</h1>
+  <p>用手機後鏡頭瞄準眼前的人事物，辨識、鎖定、開火。</p>
+  <p class="small">影像只在你的裝置上處理，不會上傳。</p>
+  <button id="start-btn" type="button">開始</button>
+  <div id="status"></div>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>

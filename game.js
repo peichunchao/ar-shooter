@@ -1,0 +1,378 @@
+import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
+
+// ---------- 資料 ----------
+const ZH = {
+  person: '人', bicycle: '腳踏車', car: '汽車', motorcycle: '機車', airplane: '飛機', bus: '公車', train: '火車',
+  truck: '卡車', boat: '船', 'traffic light': '紅綠燈', 'fire hydrant': '消防栓', 'stop sign': '停止標誌',
+  'parking meter': '停車計費器', bench: '長椅', bird: '鳥', cat: '貓', dog: '狗', horse: '馬', sheep: '羊', cow: '牛',
+  elephant: '大象', bear: '熊', zebra: '斑馬', giraffe: '長頸鹿', backpack: '背包', umbrella: '雨傘', handbag: '手提包',
+  tie: '領帶', suitcase: '行李箱', frisbee: '飛盤', skis: '滑雪板', snowboard: '單板滑雪板', 'sports ball': '球',
+  kite: '風箏', 'baseball bat': '球棒', 'baseball glove': '棒球手套', skateboard: '滑板', surfboard: '衝浪板',
+  'tennis racket': '網球拍', bottle: '瓶子', 'wine glass': '酒杯', cup: '杯子', fork: '叉子', knife: '刀子',
+  spoon: '湯匙', bowl: '碗', banana: '香蕉', apple: '蘋果', sandwich: '三明治', orange: '柳橙', broccoli: '花椰菜',
+  carrot: '紅蘿蔔', 'hot dog': '熱狗', pizza: '披薩', donut: '甜甜圈', cake: '蛋糕', chair: '椅子', couch: '沙發',
+  'potted plant': '盆栽', bed: '床', 'dining table': '餐桌', toilet: '馬桶', tv: '電視', laptop: '筆電', mouse: '滑鼠',
+  remote: '遙控器', keyboard: '鍵盤', 'cell phone': '手機', microwave: '微波爐', oven: '烤箱', toaster: '烤麵包機',
+  sink: '水槽', refrigerator: '冰箱', book: '書', clock: '時鐘', vase: '花瓶', scissors: '剪刀', 'teddy bear': '泰迪熊',
+  'hair drier': '吹風機', toothbrush: '牙刷',
+};
+const ANIMALS = new Set(['bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe']);
+const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat']);
+const pointsFor = (c) => (c === 'person' ? 100 : ANIMALS.has(c) ? 150 : VEHICLES.has(c) ? 120 : 50);
+
+// rate: 兩發間隔 ms；spread: 基礎散布 px；bloom: 連射時每發增加的散布；kick: 後座力
+const GUNS = [
+  { id: 'pistol', name: '手槍', mag: 12, dmg: 34, rate: 220, auto: false, pellets: 1, spread: 4, bloom: 5, kick: 7, reload: 1100, len: 0.55, w: 0.6 },
+  { id: 'smg', name: '衝鋒槍', mag: 30, dmg: 12, rate: 70, auto: true, pellets: 1, spread: 12, bloom: 3, kick: 4, reload: 1600, len: 0.75, w: 0.8 },
+  { id: 'rifle', name: '步槍', mag: 30, dmg: 28, rate: 110, auto: true, pellets: 1, spread: 5, bloom: 6, kick: 9, reload: 2000, len: 1, w: 0.9 },
+  { id: 'shotgun', name: '霰彈槍', mag: 6, dmg: 14, rate: 800, auto: false, pellets: 8, spread: 55, bloom: 0, kick: 22, reload: 2400, len: 0.95, w: 1.1 },
+];
+
+// ---------- 狀態 ----------
+const $ = (id) => document.getElementById(id);
+const video = $('cam'), canvas = $('fx'), ctx = canvas.getContext('2d');
+let W = 0, H = 0, dpr = 1;
+let detector = null, lastDetect = 0, lastVideoTime = -1;
+let targets = [], nextId = 1;
+let holes = [], floats = [];
+let gun = GUNS[0], ammo = Object.fromEntries(GUNS.map((g) => [g.id, g.mag]));
+let firing = false, triggerFresh = false, lastShot = 0, reloadUntil = 0, bloom = 0;
+let shake = 0, flash = 0, hitMark = 0, kickAnim = 0;
+let reloadGun = null;
+let score = 0, kills = 0, running = false, audio = null, noiseBuf = null;
+
+// ---------- 音效（Web Audio 合成）----------
+function initAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audio = new AC();
+  noiseBuf = audio.createBuffer(1, audio.sampleRate * 0.5, audio.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+function noise(dur, freq, vol, type = 'lowpass') {
+  if (!audio) return;
+  const t = audio.currentTime, src = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain();
+  src.buffer = noiseBuf; f.type = type; f.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(f).connect(g).connect(audio.destination); src.start(t); src.stop(t + dur);
+}
+function thump(from, to, dur, vol) {
+  if (!audio) return;
+  const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + dur);
+}
+const SFX = {
+  pistol: () => { noise(0.12, 3200, 0.5); thump(220, 60, 0.1, 0.5); },
+  smg: () => { noise(0.07, 4200, 0.35); thump(260, 90, 0.06, 0.3); },
+  rifle: () => { noise(0.16, 2600, 0.55); thump(180, 45, 0.14, 0.6); },
+  shotgun: () => { noise(0.35, 1500, 0.8); thump(140, 35, 0.25, 0.8); },
+  empty: () => noise(0.03, 5000, 0.2, 'highpass'),
+  reload: () => { noise(0.04, 3000, 0.3, 'highpass'); setTimeout(() => noise(0.06, 1800, 0.35, 'bandpass'), 350); },
+  kill: () => { thump(880, 1320, 0.12, 0.25); },
+};
+
+// ---------- 版面 ----------
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+// 影片像素座標 → 螢幕座標（對應 object-fit: cover）
+function videoToScreen(b) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const s = Math.max(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
+  return { x: b.originX * s + ox, y: b.originY * s + oy, w: b.width * s, h: b.height * s };
+}
+
+// ---------- 辨識與追蹤 ----------
+function iou(a, b) {
+  const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  return inter / (a.w * a.h + b.w * b.h - inter || 1);
+}
+function updateTargets(dets, now) {
+  const used = new Set();
+  for (const d of dets) {
+    const cat = d.categories[0];
+    if (!cat || !d.boundingBox) continue;
+    const box = videoToScreen(d.boundingBox);
+    let best = null, bestScore = 0.2;
+    for (const t of targets) {
+      if (used.has(t) || t.cls !== cat.categoryName) continue;
+      const s = iou(t.box, box);
+      if (s > bestScore) { best = t; bestScore = s; }
+    }
+    if (best) {
+      const k = 0.55;
+      for (const p of ['x', 'y', 'w', 'h']) best.box[p] += (box[p] - best.box[p]) * k;
+      best.seen = now; used.add(best);
+    } else {
+      const t = { id: nextId++, cls: cat.categoryName, name: ZH[cat.categoryName] || cat.categoryName, box, hp: 100, seen: now, deadUntil: 0 };
+      targets.push(t); used.add(t);
+    }
+  }
+  targets = targets.filter((t) => now - t.seen < 900);
+}
+function detect(now) {
+  if (!detector || video.readyState < 2 || !video.videoWidth) return;
+  if (video.currentTime === lastVideoTime || now - lastDetect < 60) return;
+  lastVideoTime = video.currentTime; lastDetect = now;
+  try { updateTargets(detector.detectForVideo(video, now).detections, now); } catch (e) { console.warn(e); }
+}
+function targetAt(x, y, now) {
+  let hit = null;
+  for (const t of targets) {
+    const b = t.box;
+    if (now < t.deadUntil || x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h) continue;
+    if (!hit || b.w * b.h < hit.box.w * hit.box.h) hit = t; // 重疊時取較小（較前景）的
+  }
+  return hit;
+}
+
+// ---------- 射擊 ----------
+function shoot(now) {
+  if (now < reloadUntil) return;
+  if (ammo[gun.id] <= 0) { if (triggerFresh) { SFX.empty(); reload(now); } return; }
+  if (now - lastShot < gun.rate) return;
+  if (!gun.auto && !triggerFresh) return;
+  lastShot = now; ammo[gun.id]--;
+  SFX[gun.id]();
+  if (navigator.vibrate) navigator.vibrate(gun.id === 'shotgun' ? 60 : 18);
+  shake = Math.min(shake + gun.kick, 30); flash = 1; kickAnim = 1;
+
+  const cx = W / 2, cy = H / 2, r = gun.spread + bloom;
+  let anyHit = false;
+  for (let i = 0; i < gun.pellets; i++) {
+    const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * r;
+    const x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
+    const t = targetAt(x, y, now);
+    if (t) {
+      anyHit = true;
+      holes.push({ t, u: (x - t.box.x) / t.box.w, v: (y - t.box.y) / t.box.h, born: now, life: 2500 });
+      damage(t, gun.dmg, x, y, now);
+    } else {
+      holes.push({ x, y, born: now, life: 1100 });
+    }
+  }
+  if (anyHit) hitMark = 1;
+  bloom = Math.min(bloom + gun.bloom, 40);
+  if (holes.length > 150) holes.splice(0, holes.length - 150);
+  updateHud();
+}
+function damage(t, dmg, x, y, now) {
+  if (now < t.deadUntil) return;
+  t.hp -= dmg;
+  floats.push({ x, y, text: String(dmg), born: now, color: '#fff' });
+  if (t.hp <= 0) {
+    const pts = pointsFor(t.cls);
+    score += pts; kills++;
+    t.deadUntil = now + 4000; t.hp = 100;
+    floats.push({ x: t.box.x + t.box.w / 2, y: t.box.y + t.box.h / 2, text: `+${pts}`, born: now, color: '#ffd23f', big: true });
+    SFX.kill();
+    if (navigator.vibrate) navigator.vibrate([30, 40, 60]);
+    const el = document.createElement('div');
+    el.textContent = `${gun.name} ▸ ${t.name}`;
+    $('feed').prepend(el); setTimeout(() => el.remove(), 3500);
+    while ($('feed').children.length > 5) $('feed').lastChild.remove();
+  }
+}
+function reload(now) {
+  if (now < reloadUntil || ammo[gun.id] === gun.mag) return;
+  reloadUntil = now + gun.reload; reloadGun = gun; SFX.reload();
+  updateHud();
+}
+function selectGun(i) {
+  if (!GUNS[i] || GUNS[i] === gun) return;
+  gun = GUNS[i]; reloadUntil = 0; reloadGun = null; bloom = 0; lastShot = performance.now() + 150 - gun.rate; // 切槍小延遲
+  updateHud();
+}
+
+// ---------- HUD ----------
+function updateHud() {
+  $('score').textContent = score; $('kills').textContent = kills;
+  $('gun-name').textContent = gun.name; $('mag').textContent = gun.mag;
+  const reloading = performance.now() < reloadUntil;
+  $('ammo').textContent = reloading ? '換彈中' : ammo[gun.id];
+  $('ammo').style.fontSize = reloading ? '22px' : '';
+  $('ammo').classList.toggle('low', !reloading && ammo[gun.id] <= gun.mag * 0.25);
+  [...$('weapons').children].forEach((b, i) => b.classList.toggle('on', GUNS[i] === gun));
+}
+
+// ---------- 繪圖 ----------
+function drawTargets(now, aimed) {
+  for (const t of targets) {
+    const b = t.box, dead = now < t.deadUntil, on = t === aimed;
+    const c = dead ? 'rgba(160,160,160,.7)' : on ? '#ff4d4d' : 'rgba(120,255,160,.8)';
+    const L = Math.min(18, b.w / 4, b.h / 4);
+    ctx.strokeStyle = c; ctx.lineWidth = on ? 3 : 2; ctx.beginPath();
+    for (const [x, y, sx, sy] of [[b.x, b.y, 1, 1], [b.x + b.w, b.y, -1, 1], [b.x, b.y + b.h, 1, -1], [b.x + b.w, b.y + b.h, -1, -1]]) {
+      ctx.moveTo(x + sx * L, y); ctx.lineTo(x, y); ctx.lineTo(x, y + sy * L);
+    }
+    ctx.stroke();
+    ctx.font = '600 12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+    const label = dead ? `${t.name}（已擊倒）` : t.name;
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(b.x, b.y - 26, ctx.measureText(label).width + 8, 18);
+    ctx.fillStyle = c; ctx.fillText(label, b.x + 4, b.y - 10);
+    if (!dead) {
+      const bw = Math.max(b.w, 60);
+      ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(b.x, b.y - 7, bw, 5);
+      ctx.fillStyle = t.hp > 50 ? '#5dff8a' : t.hp > 25 ? '#ffd23f' : '#ff4d4d';
+      ctx.fillRect(b.x, b.y - 7, bw * Math.max(t.hp, 0) / 100, 5);
+    }
+  }
+}
+function drawHoles(now) {
+  holes = holes.filter((h) => now - h.born < h.life && (!h.t || targets.includes(h.t)));
+  for (const h of holes) {
+    const a = Math.min(1, (h.life - (now - h.born)) / 400);
+    const x = h.t ? h.t.box.x + h.u * h.t.box.w : h.x, y = h.t ? h.t.box.y + h.v * h.t.box.h : h.y;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = h.t ? 'rgba(255,90,60,.9)' : 'rgba(255,255,255,.35)';
+    ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill();
+    ctx.fillStyle = '#0a0a0a'; ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawFloats(now) {
+  floats = floats.filter((f) => now - f.born < 800);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const f of floats) {
+    const p = (now - f.born) / 800;
+    ctx.globalAlpha = 1 - p; ctx.font = `800 ${f.big ? 30 : 15}px sans-serif`;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.7)';
+    ctx.strokeText(f.text, f.x, f.y - p * 50); ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y - p * 50);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawCrosshair(aimed) {
+  const cx = W / 2, cy = H / 2, gap = 7 + (gun.spread + bloom) * 0.6, len = 11;
+  ctx.strokeStyle = aimed ? '#ff4d4d' : '#7dff9c'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx - gap - len, cy); ctx.lineTo(cx - gap, cy); ctx.moveTo(cx + gap, cy); ctx.lineTo(cx + gap + len, cy);
+  ctx.moveTo(cx, cy - gap - len); ctx.lineTo(cx, cy - gap); ctx.moveTo(cx, cy + gap); ctx.lineTo(cx, cy + gap + len);
+  ctx.stroke();
+  ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(cx, cy, 1.6, 0, 7); ctx.fill();
+  if (hitMark > 0) {
+    ctx.globalAlpha = hitMark; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+    const a = 9, b = 19; ctx.beginPath();
+    for (const [sx, sy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { ctx.moveTo(cx + sx * a, cy + sy * a); ctx.lineTo(cx + sx * b, cy + sy * b); }
+    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  ctx.shadowBlur = 0;
+}
+function drawGun(now) {
+  const u = Math.min(W, H), reloading = now < reloadUntil;
+  const bx = W / 2 + u * 0.3, by = H + u * 0.08 + (reloading ? u * 0.22 : 0) + kickAnim * u * 0.03;
+  const tipX = W / 2 + u * 0.1, tipY = H - u * (0.2 + 0.2 * gun.len) + kickAnim * u * 0.04 + (reloading ? u * 0.22 : 0);
+  const w0 = u * 0.13 * gun.w, w1 = u * 0.05 * gun.w;
+  const dx = tipX - bx, dy = tipY - by, L = Math.hypot(dx, dy), nx = -dy / L, ny = dx / L;
+  if (flash > 0 && !reloading) {
+    const r = u * 0.09 * (0.6 + flash) * gun.w;
+    const g = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, r);
+    g.addColorStop(0, `rgba(255,250,210,${flash})`); g.addColorStop(0.4, `rgba(255,170,40,${flash * 0.8})`); g.addColorStop(1, 'rgba(255,120,0,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(tipX, tipY, r, 0, 7); ctx.fill();
+  }
+  const grad = ctx.createLinearGradient(bx + nx * w0, by + ny * w0, bx - nx * w0, by - ny * w0);
+  grad.addColorStop(0, '#3a3f45'); grad.addColorStop(0.5, '#1c1f23'); grad.addColorStop(1, '#0b0c0e');
+  ctx.fillStyle = grad; ctx.beginPath();
+  ctx.moveTo(bx + nx * w0, by + ny * w0); ctx.lineTo(tipX + nx * w1, tipY + ny * w1);
+  ctx.lineTo(tipX - nx * w1, tipY - ny * w1); ctx.lineTo(bx - nx * w0, by - ny * w0); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1.5; ctx.stroke();
+  // 準星座
+  ctx.fillStyle = '#0b0c0e';
+  ctx.fillRect(tipX - 3, tipY - u * 0.02, 6, u * 0.02);
+}
+
+// ---------- 主迴圈 ----------
+let prev = 0;
+function frame(now) {
+  if (!running) return;
+  const dt = Math.min(50, now - prev); prev = now;
+  detect(now);
+  if (firing) shoot(now);
+  triggerFresh = false;
+
+  bloom = Math.max(0, bloom - dt * 0.05);
+  shake *= Math.pow(0.86, dt / 16); flash = Math.max(0, flash - dt / 70);
+  hitMark = Math.max(0, hitMark - dt / 220); kickAnim = Math.max(0, kickAnim - dt / 120);
+  const sx = (Math.random() - 0.5) * shake, sy = -shake * 0.5 + (Math.random() - 0.5) * shake * 0.5;
+  video.style.transform = `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) scale(1.05)`;
+
+  const aimed = targetAt(W / 2, H / 2, now);
+  $('target-name').textContent = aimed ? `${aimed.name}　${Math.ceil(aimed.hp)}` : '';
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.save(); ctx.translate(sx, sy);
+  drawTargets(now, aimed); drawHoles(now); drawFloats(now);
+  ctx.restore();
+  drawGun(now); drawCrosshair(aimed);
+  if (reloadGun && now >= reloadUntil) { ammo[reloadGun.id] = reloadGun.mag; reloadGun = null; updateHud(); }
+  requestAnimationFrame(frame);
+}
+
+// ---------- 啟動 ----------
+async function loadDetector() {
+  const fileset = await FilesetResolver.forVisionTasks('./vendor/wasm');
+  const make = (delegate) => ObjectDetector.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: './models/efficientdet_lite0.tflite', delegate },
+    runningMode: 'VIDEO', scoreThreshold: 0.35, maxResults: 12,
+  });
+  try { return await make('GPU'); } catch (e) { console.warn('GPU 失敗，改用 CPU', e); return make('CPU'); }
+}
+async function start() {
+  const btn = $('start-btn'), status = $('status');
+  btn.disabled = true; status.style.color = '#cfe'; status.textContent = '正在開啟相機…';
+  initAudio(); if (audio && audio.state === 'suspended') audio.resume();
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Insecure' });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+    video.srcObject = stream; await video.play();
+  } catch (e) {
+    status.style.color = '';
+    status.textContent = e.name === 'NotAllowedError' ? '相機權限被拒絕。\n請到瀏覽器的網站設定允許相機後重新整理。'
+      : e.name === 'Insecure' ? '這個瀏覽器無法使用相機。\n請用 HTTPS 網址，並以 Safari 或 Chrome 開啟（不要用 App 內建瀏覽器）。'
+      : e.name === 'NotFoundError' ? '找不到相機裝置。' : `無法開啟相機：${e.message || e.name}`;
+    btn.disabled = false; return;
+  }
+  status.textContent = '正在載入辨識模型（約 16 MB，第一次較久）…';
+  try { detector = await loadDetector(); } catch (e) {
+    console.error(e); status.style.color = '';
+    status.textContent = '辨識模型載入失敗，請檢查網路後重新整理。'; btn.disabled = false; return;
+  }
+  $('start').remove(); $('hud').hidden = false;
+  resize(); updateHud(); running = true; prev = performance.now(); requestAnimationFrame(frame);
+}
+
+function bind() {
+  GUNS.forEach((g, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = g.name;
+    b.addEventListener('pointerdown', (e) => { e.preventDefault(); selectGun(i); });
+    $('weapons').append(b);
+  });
+  const fire = $('fire');
+  const down = (e) => { e.preventDefault(); firing = true; triggerFresh = true; fire.classList.add('down'); };
+  const up = () => { firing = false; fire.classList.remove('down'); };
+  fire.addEventListener('pointerdown', (e) => { fire.setPointerCapture?.(e.pointerId); down(e); });
+  fire.addEventListener('pointerup', up); fire.addEventListener('pointercancel', up); fire.addEventListener('lostpointercapture', up);
+  $('reload').addEventListener('pointerdown', (e) => { e.preventDefault(); reload(performance.now()); });
+  $('start-btn').addEventListener('click', start);
+  // 桌機測試用：空白鍵開火、1–4 切槍、R 換彈
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !e.repeat) { firing = true; triggerFresh = true; }
+    else if (e.key >= '1' && e.key <= '4') selectGun(+e.key - 1);
+    else if (e.key === 'r' || e.key === 'R') reload(performance.now());
+  });
+  addEventListener('keyup', (e) => { if (e.code === 'Space') firing = false; });
+  addEventListener('resize', resize); addEventListener('orientationchange', () => setTimeout(resize, 200));
+  addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('visibilitychange', () => { firing = false; });
+}
+bind(); resize();
