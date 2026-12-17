@@ -73,7 +73,7 @@ const FLOW_W = 256, FOV = (+new URLSearchParams(location.search).get('fov') || 6
 const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const mmul = (a, b) => { const o = new Array(9); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]; return o; };
 let flowRef = null, flowRefC = null, flowShift = [0, 0], flowVel = [0, 0], lastFlowTime = -1;
-let camM = I3, camRef = I3, focal = 0;          // camM：世界 → 目前鏡頭；focal：以螢幕像素計的焦距
+let camM = I3, focal = 0;          // camM：世界 → 目前鏡頭；focal：以螢幕像素計的焦距
 const getFocal = () => focal || Math.max(W, H) * 0.8;
 function worldFromScreen(x, y) {
   const d = [x - W / 2, y - H / 2, getFocal()], m = camM;
@@ -119,9 +119,9 @@ function matchShift(cur, ref, w, h, cx0, cy0, R, step, win) {
   const oy = bj > 0 && bj < n - 1 ? sub(sad[(bj - 1) * n + bi], c, sad[(bj + 1) * n + bi]) : 0;
   return [cx0 + bi - R + ox, cy0 + bj - R + oy, ok];
 }
-function trackMotion() {
-  if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastFlowTime) return;
-  lastFlowTime = video.currentTime;
+// tFrame：這一格相機畫面的時間（與 performance.now() 同一時基），用來對齊陀螺儀讀數
+function trackMotion(tFrame) {
+  if (video.readyState < 2 || !video.videoWidth) return;
   const vw = video.videoWidth, vh = video.videoHeight, lw = rot ? vh : vw, lh = rot ? vw : vh;
   const fw = FLOW_W, fh = Math.round((FLOW_W * lh) / lw / 4) * 4, k = fw / lw;
   if (flowCanvas.width !== fw || flowCanvas.height !== fh) { flowCanvas.width = fw; flowCanvas.height = fh; flowRef = null; }
@@ -130,7 +130,7 @@ function trackMotion() {
   const px = flowCtx.getImageData(0, 0, fw, fh).data, cur = new Uint8Array(fw * fh);
   for (let i = 0; i < cur.length; i++) cur[i] = px[i * 4 + 1];
   const curC = downsample4(cur, fw, fh);
-  const s = Math.max(W / fw, H / fh), fFlow = fw / 2 / Math.tan(FOV / 2);
+  const s = Math.max(W / fw, H / fh), fFlow = focalFlow || fw / 2 / Math.tan(FOV / 2);
   focal = fFlow * s;
   if (!flowRef || flowRef.length !== cur.length) { flowRef = cur; flowRefC = curC; flowShift = [0, 0]; flowVel = [0, 0]; return; }
 
@@ -150,10 +150,11 @@ function trackMotion() {
   // 中央位移 → 相對參考畫格的轉動（a：左右，b：上下）→ 目前鏡頭朝向
   const a = Math.atan(flowShift[0] / fFlow), b = Math.atan(flowShift[1] / fFlow);
   const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
-  camM = mmul(mmul([ca, 0, sa, 0, 1, 0, -sa, 0, ca], [1, 0, 0, 0, cb, sb, 0, -sb, cb]), camRef);
+  visM = mmul(mmul([ca, 0, sa, 0, 1, 0, -sa, 0, ca], [1, 0, 0, 0, cb, sb, 0, -sb, cb]), visRef);
   if (Math.abs(flowShift[0]) > fw * 0.17 || Math.abs(flowShift[1]) > fh * 0.17) {   // 轉太遠就換新的參考畫格
-    camRef = camM; flowRef = cur; flowRefC = curC; flowShift = [0, 0];
+    visRef = visM; flowRef = cur; flowRefC = curC; flowShift = [0, 0];
   }
+  fuseGyro(tFrame, coarse[2] ? flowVel : null, fw);
 }
 
 // ---------- 射擊 ----------
@@ -440,6 +441,85 @@ function drawGun(now) {
   }
 }
 
+// ---------- 陀螺儀融合 ----------
+// 陀螺儀直接量出鏡頭朝向，不受畫面紋理影響；畫面比對只用來自動校正三件事：
+// 相機焦距（視角）、相機影像相對感測器的延遲、以及螢幕軸向（萬一裝置回報的方向與預期不同）。
+const LAGS = [0, 30, 60, 90, 120, 160], LAG_PARAM = +new URLSearchParams(location.search).get('lag') || 0;
+const QS = [[1, 0, 0, 1], [1, 0, 0, -1], [-1, 0, 0, 1], [-1, 0, 0, -1], [0, 1, 1, 0], [0, -1, 1, 0], [0, 1, -1, 0], [0, -1, -1, 0]];
+const mT = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+let gyroBuf = [], cal = LAGS.map(() => ({ prev: null, S: 0, B: [0, 0, 0, 0], V: 0 }));
+let gyroP = I3, gyroLag = LAG_PARAM || 80, gyroCal = false, visM = I3, visRef = I3, camKey = 'vis', camO = I3, focalFlow = 0, trackInfo = '';
+function onOrient(e) {
+  if (e.alpha == null || e.beta == null || e.gamma == null) return;
+  const d = Math.PI / 180, cZ = Math.cos(e.alpha * d), sZ = Math.sin(e.alpha * d), cX = Math.cos(e.beta * d), sX = Math.sin(e.beta * d), cY = Math.cos(e.gamma * d), sY = Math.sin(e.gamma * d);
+  // 裝置座標 → 世界座標（W3C 規格：R = Rz(alpha)·Rx(beta)·Ry(gamma)）
+  const R = [cZ * cY - sZ * sX * sY, -cX * sZ, cY * sZ * sX + cZ * sY, cY * sZ + cZ * sX * sY, cZ * cX, sZ * sY - cZ * cY * sX, -cX * sY, sX, cX * cY];
+  // 遊戲畫面的右、下、前三個方向在裝置座標中的位置；介面自轉（rot）時等同裝置逆時針轉 90°
+  const A = (rot ? 90 : (screen.orientation?.angle ?? window.orientation ?? 90)) * d, ca = Math.cos(A), sa = Math.sin(A);
+  const col = (x, y, z) => [R[0] * x + R[1] * y + R[2] * z, R[3] * x + R[4] * y + R[5] * z, R[6] * x + R[7] * y + R[8] * z];
+  const ex = col(ca, -sa, 0), ey = col(-sa, -ca, 0), ez = col(0, 0, -1);
+  gyroBuf.push({ t: performance.now(), m: [...ex, ...ey, ...ez] });           // 世界 → 鏡頭
+  if (gyroBuf.length > 90) gyroBuf.shift();
+}
+function gyroAt(t) {
+  const n = gyroBuf.length; if (t >= gyroBuf[n - 1].t) return gyroBuf[n - 1].m;
+  for (let i = n - 2; i >= 0; i--) if (gyroBuf[i].t <= t) {
+    const a = gyroBuf[i], b = gyroBuf[i + 1], k = (t - a.t) / Math.max(1e-3, b.t - a.t);
+    return a.m.map((v, j) => v + (b.m[j] - v) * k);
+  }
+  return gyroBuf[0].m;
+}
+function setCam(src, key) {                                                    // 換追蹤來源時保持畫面上的東西不跳動
+  if (key !== camKey) { camO = mmul(mT(src), camM); camKey = key; }
+  camM = mmul(src, camO);
+}
+// vis：這一格畫面比對量到的中央位移（比對畫面的像素），不可信時為 null
+function fuseGyro(now, vis, fw) {
+  if (!gyroBuf.length || performance.now() - gyroBuf[gyroBuf.length - 1].t > 400) {
+    for (const c of cal) c.prev = null;
+    setCam(visM, 'vis'); trackInfo = '追蹤：畫面比對'; return;
+  }
+  let best = null, keep = null;
+  LAGS.forEach((L, i) => {
+    const c = cal[i], g = gyroAt(now - L);
+    if (c.prev && vis) {
+      const D = mmul(g, mT(c.prev)), tx = D[2] / D[8], ty = D[5] / D[8], m2 = tx * tx + ty * ty;
+      if (m2 > 4e-6 && m2 < 0.04) {
+        const k = 0.9992; c.S = c.S * k + m2; c.V = c.V * k + vis[0] * vis[0] + vis[1] * vis[1];
+        c.B = [c.B[0] * k + vis[0] * tx, c.B[1] * k + vis[0] * ty, c.B[2] * k + vis[1] * tx, c.B[3] * k + vis[1] * ty];
+      }
+    }
+    c.prev = g;
+    if (c.S < 0.004 || c.V <= 0) return;
+    // 找最能解釋「畫面位移 = 焦距 × Q × 陀螺儀轉動」的軸向 Q（正常應為單位矩陣）
+    let q = 0, tr = c.B[0] + c.B[3];
+    for (let j = 1; j < 8; j++) { const t = QS[j][0] * c.B[0] + QS[j][1] * c.B[1] + QS[j][2] * c.B[2] + QS[j][3] * c.B[3]; if (t > tr * 1.08 && t > 0) { q = j; tr = t; } }
+    const r2 = tr > 0 ? (tr * tr) / (c.S * c.V) : 0;
+    const cand = { r2, q, f: (tr / c.S) * 0.96, L };                          // 0.96：扣掉比對視窗與正切非線性造成的系統性高估
+    if (!best || r2 > best.r2) best = cand;
+    if (!keep || Math.abs(L - gyroLag) < Math.abs(keep.L - gyroLag)) keep = cand;
+    if (window.__cal) window.__cal[L] = [q, +r2.toFixed(3), Math.round(cand.f), +c.S.toFixed(4)];
+  });
+  if (best && keep && best.r2 < keep.r2 + 0.03) best = keep;                    // 差距不明顯就維持目前的延遲估計
+  if (best && best.r2 > 0.6) {
+    const Q = QS[best.q], dq = Q[0] * Q[3] - Q[1] * Q[2];
+    gyroP = [dq * Q[0], dq * Q[1], 0, dq * Q[2], dq * Q[3], 0, 0, 0, dq];
+    const f = Math.max(fw / 2 / Math.tan(1.05), Math.min(fw / 2 / Math.tan(0.3), best.f));     // 視角限制在 34°–120°
+    focalFlow = focalFlow && gyroCal ? focalFlow + (f - focalFlow) * 0.05 : f;
+    if (!LAG_PARAM) gyroLag += (best.L - gyroLag) * 0.05;
+    gyroCal = true;
+  }
+  setCam(mmul(gyroP, gyroAt(now - gyroLag)), 'gyro' + gyroP.join());
+  trackInfo = gyroCal ? `追蹤：陀螺儀　視角 ${Math.round((2 * Math.atan(fw / 2 / focalFlow) * 180) / Math.PI)}°　延遲 ${Math.round(gyroLag)}ms` : '追蹤：陀螺儀（校正中，請左右上下轉動手機）';
+}
+async function enableGyro() {
+  try {
+    if (typeof DeviceOrientationEvent === 'undefined') return;
+    if (typeof DeviceOrientationEvent.requestPermission === 'function' && (await DeviceOrientationEvent.requestPermission()) !== 'granted') return;   // iPhone 會跳出詢問
+    addEventListener('deviceorientation', onOrient);
+  } catch (e) { console.warn('陀螺儀無法使用', e); }
+}
+
 // ---------- 虛擬標靶 ----------
 // 標靶記錄的是世界中的方向，和彈孔一樣會停在場景的固定位置；命中與否是純幾何計算。
 const MAX_TARGETS = 3;
@@ -544,11 +624,18 @@ function setTargets(on) {
 }
 
 // ---------- 主迴圈 ----------
+// 支援時用 requestVideoFrameCallback 取得每格相機畫面的精確時間，讓陀螺儀讀數對得準
+const useRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+function onVideoFrame(now, meta) {
+  if (running) trackMotion(meta.captureTime || meta.expectedDisplayTime || now);
+  video.requestVideoFrameCallback(onVideoFrame);
+}
 let prev = 0;
 function frame(now) {
   if (!running) return;
   const dt = Math.min(50, now - prev); prev = now;
-  trackMotion(); updateTargets(now);
+  if (!useRVFC) { if (video.currentTime !== lastFlowTime) { lastFlowTime = video.currentTime; trackMotion(performance.now()); } }
+  updateTargets(now);
   if (firing) shoot(now);
   triggerFresh = false;
 
@@ -565,6 +652,7 @@ function frame(now) {
   drawHoles(now); drawTargets(now); drawFloats(now);
   ctx.restore();
   drawGun(now); drawCrosshair(aimed);
+  if ($('track-info').textContent !== trackInfo) $('track-info').textContent = trackInfo;
   if (reloadGun && now >= reloadUntil) { ammo[reloadGun.id] = reloadGun.mag; reloadGun = null; updateHud(); }
   requestAnimationFrame(frame);
 }
@@ -573,6 +661,7 @@ function frame(now) {
 async function start() {
   const btn = $('start-btn'), status = $('status');
   btn.disabled = true; status.style.color = '#cfe'; status.textContent = '正在開啟相機…';
+  const gyroReady = enableGyro();   // 必須在點擊當下呼叫，iPhone 才會跳出授權詢問
   initAudio(); if (audio && audio.state === 'suspended') audio.resume();
   // Android：進全螢幕並鎖定橫向；不支援的瀏覽器（如 iPhone Safari）改由介面自行轉向
   document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).then(() => screen.orientation?.lock?.('landscape')).catch(() => {});
@@ -589,8 +678,9 @@ async function start() {
       : e.name === 'NotFoundError' ? '找不到相機裝置。' : `無法開啟相機：${e.message || e.name}`;
     btn.disabled = false; return;
   }
+  await gyroReady;
   $('start').remove(); $('hud').hidden = false;
-  resize(); updateHud(); running = true; prev = performance.now(); requestAnimationFrame(frame);
+  resize(); updateHud(); running = true; if (useRVFC) video.requestVideoFrameCallback(onVideoFrame); prev = performance.now(); requestAnimationFrame(frame);
 }
 
 function bind() {
