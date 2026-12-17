@@ -100,52 +100,95 @@ function grabFrame() {
   if (rot) detCtx.setTransform(0, -k, k, 0, 0, vw * k); else detCtx.setTransform(k, 0, 0, k, 0, 0);
   detCtx.drawImage(video, 0, 0);
 }
-// ---------- 鏡頭移動追蹤 ----------
-// 把相機畫面縮到很小，與參考畫格做區塊比對，估出整個場景在螢幕上平移了多少（camX, camY）。
-// 彈孔記錄的是「場景座標」，畫的時候加回 camX/camY，就會停在射擊的位置。
+// ---------- 鏡頭轉動追蹤 ----------
+// 把相機畫面縮小，拿畫面中央區塊與參考畫格比對，量出中央移動了幾個像素，換算成鏡頭轉了幾度。
+// 彈孔記錄的是「世界中的方向」，每一格依目前鏡頭朝向重新投影，所以會停在射擊的位置。
 const flowCanvas = document.createElement('canvas'), flowCtx = flowCanvas.getContext('2d', { willReadFrequently: true });
-const FLOW_W = 128, FLOW_R = 7;
-let flowRef = null, flowShift = [0, 0], flowBase = [0, 0], camX = 0, camY = 0, lastFlowTime = -1;
+const FLOW_W = 256, FOV = (+new URLSearchParams(location.search).get('fov') || 63) * Math.PI / 180;   // 相機水平視角（估計值）
+const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const mmul = (a, b) => { const o = new Array(9); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]; return o; };
+let flowRef = null, flowRefC = null, flowShift = [0, 0], flowVel = [0, 0], lastFlowTime = -1;
+let camM = I3, camRef = I3, focal = 0;          // camM：世界 → 目前鏡頭；focal：以螢幕像素計的焦距
+const getFocal = () => focal || Math.max(W, H) * 0.8;
+function worldFromScreen(x, y) {
+  const d = [x - W / 2, y - H / 2, getFocal()], m = camM;
+  return [m[0] * d[0] + m[3] * d[1] + m[6] * d[2], m[1] * d[0] + m[4] * d[1] + m[7] * d[2], m[2] * d[0] + m[5] * d[1] + m[8] * d[2]];
+}
+function screenFromWorld(w) {
+  const m = camM, z = m[6] * w[0] + m[7] * w[1] + m[8] * w[2];
+  if (z <= 1e-6) return null;
+  const f = getFocal();
+  return [W / 2 + (f * (m[0] * w[0] + m[1] * w[1] + m[2] * w[2])) / z, H / 2 + (f * (m[3] * w[0] + m[4] * w[1] + m[5] * w[2])) / z];
+}
+function downsample4(src, w, h) {
+  const cw = w >> 2, ch = h >> 2, out = new Uint8Array(cw * ch);
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+    let a = 0; const b = y * 4 * w + x * 4;
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) a += src[b + j * w + i];
+    out[y * cw + x] = a >> 4;
+  }
+  return out;
+}
+// 在 (cx0,cy0)±R 內找讓「目前畫面中央視窗」與參考畫格最吻合的位移；回傳 [dx, dy, 是否可信]
+function matchShift(cur, ref, w, h, cx0, cy0, R, step, win) {
+  const wx0 = Math.round(w * (0.5 - win / 2)), wx1 = Math.round(w * (0.5 + win / 2)), wy0 = Math.round(h * (0.5 - win / 2)), wy1 = Math.round(h * (0.5 + win / 2));
+  const n = R * 2 + 1, sad = new Float32Array(n * n);
+  let best = Infinity, bi = R, bj = R, sum = 0, valid = 0;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const dx = cx0 + i - R, dy = cy0 + j - R;
+    const x0 = Math.max(wx0, dx), x1 = Math.min(wx1, w + dx), y0 = Math.max(wy0, dy), y1 = Math.min(wy1, h + dy);
+    let acc = 0, cnt = 0;
+    for (let y = y0; y < y1; y += step) {
+      const rc = y * w, rr = (y - dy) * w - dx;
+      for (let x = x0; x < x1; x += step) { const d = cur[rc + x] - ref[rr + x]; acc += d < 0 ? -d : d; cnt++; }
+    }
+    const v = cnt > 60 ? acc / cnt : -1;
+    sad[j * n + i] = v;
+    if (v >= 0) { sum += v; valid++; if (v < best) { best = v; bi = i; bj = j; } }
+  }
+  if (!valid) return [cx0, cy0, false];
+  const mean = sum / valid, ok = mean - best > 0.1 * mean + 0.35;
+  const sub = (l, c, r) => { if (l < 0 || r < 0) return 0; const den = l - 2 * c + r; return den > 1e-6 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r)) / den)) : 0; };
+  const c = sad[bj * n + bi];
+  const ox = bi > 0 && bi < n - 1 ? sub(sad[bj * n + bi - 1], c, sad[bj * n + bi + 1]) : 0;
+  const oy = bj > 0 && bj < n - 1 ? sub(sad[(bj - 1) * n + bi], c, sad[(bj + 1) * n + bi]) : 0;
+  return [cx0 + bi - R + ox, cy0 + bj - R + oy, ok];
+}
 function trackMotion() {
   if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastFlowTime) return;
   lastFlowTime = video.currentTime;
   const vw = video.videoWidth, vh = video.videoHeight, lw = rot ? vh : vw, lh = rot ? vw : vh;
-  const fw = FLOW_W, fh = Math.round((FLOW_W * lh) / lw), k = fw / lw;
+  const fw = FLOW_W, fh = Math.round((FLOW_W * lh) / lw / 4) * 4, k = fw / lw;
   if (flowCanvas.width !== fw || flowCanvas.height !== fh) { flowCanvas.width = fw; flowCanvas.height = fh; flowRef = null; }
   if (rot) flowCtx.setTransform(0, -k, k, 0, 0, vw * k); else flowCtx.setTransform(k, 0, 0, k, 0, 0);
   flowCtx.drawImage(video, 0, 0);
   const px = flowCtx.getImageData(0, 0, fw, fh).data, cur = new Uint8Array(fw * fh);
   for (let i = 0; i < cur.length; i++) cur[i] = px[i * 4 + 1];
-  if (!flowRef || flowRef.length !== cur.length) { flowRef = cur; flowShift = [0, 0]; return; }
+  const curC = downsample4(cur, fw, fh);
+  const s = Math.max(W / fw, H / fh), fFlow = fw / 2 / Math.tan(FOV / 2);
+  focal = fFlow * s;
+  if (!flowRef || flowRef.length !== cur.length) { flowRef = cur; flowRefC = curC; flowShift = [0, 0]; flowVel = [0, 0]; return; }
 
-  // 以上一格的位移為中心，在 ±FLOW_R 範圍內找平均絕對差最小的位移
-  const cx0 = Math.round(flowShift[0]), cy0 = Math.round(flowShift[1]), n = FLOW_R * 2 + 1, sad = new Float32Array(n * n);
-  let best = Infinity, bi = 0, bj = 0, sum = 0;
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const dx = cx0 + i - FLOW_R, dy = cy0 + j - FLOW_R;
-    const x0 = Math.max(0, dx), x1 = Math.min(fw, fw + dx), y0 = Math.max(0, dy), y1 = Math.min(fh, fh + dy);
-    let acc = 0, cnt = 0;
-    for (let y = y0; y < y1; y += 2) {
-      const rc = y * fw, rr = (y - dy) * fw - dx;
-      for (let x = x0; x < x1; x += 2) { const d = cur[rc + x] - flowRef[rr + x]; acc += d < 0 ? -d : d; cnt++; }
-    }
-    const v = cnt > 200 ? acc / cnt : 255;
-    sad[j * n + i] = v; sum += v;
-    if (v < best) { best = v; bi = i; bj = j; }
+  // 先在 1/4 解析度粗找（以等速預測為中心），再回到原解析度細找
+  const px0 = flowShift[0] + flowVel[0], py0 = flowShift[1] + flowVel[1];
+  const coarse = matchShift(curC, flowRefC, fw >> 2, fh >> 2, Math.round(px0 / 4), Math.round(py0 / 4), 5, 1, 0.6);
+  let next;
+  if (coarse[2]) {
+    const fine = matchShift(cur, flowRef, fw, fh, Math.round(coarse[0] * 4), Math.round(coarse[1] * 4), 3, 2, 0.5);
+    next = [fine[0], fine[1]];
+  } else {
+    next = [flowShift[0] + flowVel[0] * 0.8, flowShift[1] + flowVel[1] * 0.8];   // 畫面沒有紋理可比對：沿用上一格的速度並逐漸減速
   }
-  const mean = sum / (n * n), s = Math.max(W / fw, H / fh);
-  if (mean - best > 0.12 * mean + 0.4) {                    // 畫面有足夠紋理才採信；否則視為沒動
-    const sub = (l, c, r) => { const den = l - 2 * c + r; return den > 1e-6 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r)) / den)) : 0; };
-    const c = sad[bj * n + bi];
-    const ox = bi > 0 && bi < n - 1 ? sub(sad[bj * n + bi - 1], c, sad[bj * n + bi + 1]) : 0;
-    const oy = bj > 0 && bj < n - 1 ? sub(sad[(bj - 1) * n + bi], c, sad[(bj + 1) * n + bi]) : 0;
-    flowShift = [cx0 + bi - FLOW_R + ox, cy0 + bj - FLOW_R + oy];
-  }
-  const nx = flowBase[0] + flowShift[0] * s, ny = flowBase[1] + flowShift[1] * s, ddx = nx - camX, ddy = ny - camY;
-  camX = nx; camY = ny;
-  for (const t of targets) { t.box.x += ddx; t.box.y += ddy; }   // 兩次辨識之間，目標框也跟著鏡頭移動
-  if (Math.abs(flowShift[0]) > fw * 0.2 || Math.abs(flowShift[1]) > fh * 0.2) {   // 移動太遠就換新的參考畫格
-    flowBase = [nx, ny]; flowRef = cur; flowShift = [0, 0];
+  flowVel = [next[0] - flowShift[0], next[1] - flowShift[1]];
+  for (const t of targets) { t.box.x += flowVel[0] * s; t.box.y += flowVel[1] * s; }   // 兩次辨識之間，目標框也跟著鏡頭移動
+  flowShift = next;
+
+  // 中央位移 → 相對參考畫格的轉動（a：左右，b：上下）→ 目前鏡頭朝向
+  const a = Math.atan(flowShift[0] / fFlow), b = Math.atan(flowShift[1] / fFlow);
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  camM = mmul(mmul([ca, 0, sa, 0, 1, 0, -sa, 0, ca], [1, 0, 0, 0, cb, sb, 0, -sb, cb]), camRef);
+  if (Math.abs(flowShift[0]) > fw * 0.17 || Math.abs(flowShift[1]) > fh * 0.17) {   // 轉太遠就換新的參考畫格
+    camRef = camM; flowRef = cur; flowRefC = curC; flowShift = [0, 0];
   }
 }
 
@@ -220,7 +263,7 @@ function shoot(now) {
     const x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
     const t = targetAt(x, y, now);
     if (t) { anyHit = true; damage(t, gun.dmg, x, y, now); }
-    holes.push({ wx: x - camX, wy: y - camY, hit: !!t, born: now });
+    addHole(x, y, now);
   }
   if (anyHit) hitMark = 1;
   bloom = Math.min(bloom + gun.bloom, 40);
@@ -289,16 +332,56 @@ function drawTargets(now, aimed) {
     }
   }
 }
-const HOLE_LIFE = 6000;   // 彈孔停留毫秒數
+// ---------- 彈孔 ----------
+// 預先畫好幾種彈痕貼圖：焦黑暈、崩裂的淺色缺口、放射狀裂紋、不規則的深色孔洞
+const HOLE_LIFE = 6000, DECAL_PX = 96, DECALS = [];
+function makeDecal(seed) {
+  let r = seed * 9301 + 49297; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
+  const c = document.createElement('canvas'); c.width = c.height = DECAL_PX;
+  const g = c.getContext('2d'), m = DECAL_PX / 2; g.translate(m, m);
+  const blob = (r0, jit, n) => { g.beginPath(); for (let i = 0; i < n; i++) { const a = (i / n) * 6.283, rr = r0 * (1 + (rnd() - 0.5) * jit); i ? g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : g.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); } g.closePath(); };
+  let gr = g.createRadialGradient(0, 0, 6, 0, 0, 40);                       // 焦黑暈
+  gr.addColorStop(0, 'rgba(0,0,0,.5)'); gr.addColorStop(0.5, 'rgba(0,0,0,.18)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.beginPath(); g.arc(0, 0, 40, 0, 7); g.fill();
+  g.strokeStyle = 'rgba(15,15,15,.75)'; g.lineCap = 'round';                // 裂紋
+  for (let i = 0, n = 5 + Math.floor(rnd() * 4); i < n; i++) {
+    let a = rnd() * 6.283, d = 12; const end = 22 + rnd() * 20;
+    g.lineWidth = 1.6; g.beginPath(); g.moveTo(Math.cos(a) * d, Math.sin(a) * d);
+    while (d < end) { d += 4 + rnd() * 5; a += (rnd() - 0.5) * 0.5; g.lineTo(Math.cos(a) * d, Math.sin(a) * d); }
+    g.stroke();
+    if (rnd() < 0.5) { const a2 = a + (rnd() < 0.5 ? 0.7 : -0.7); g.lineWidth = 1; g.beginPath(); g.moveTo(Math.cos(a) * d * 0.7, Math.sin(a) * d * 0.7); g.lineTo(Math.cos(a2) * (d * 0.7 + 8), Math.sin(a2) * (d * 0.7 + 8)); g.stroke(); }
+  }
+  blob(19, 0.45, 13);                                                       // 崩裂缺口（露出淺色底材）
+  gr = g.createRadialGradient(-3, -3, 4, 0, 0, 22); gr.addColorStop(0, 'rgba(120,115,108,.95)'); gr.addColorStop(1, 'rgba(214,208,198,.9)');
+  g.fillStyle = gr; g.fill(); g.strokeStyle = 'rgba(40,36,32,.55)'; g.lineWidth = 1; g.stroke();
+  for (let i = 0; i < 7; i++) { const a = rnd() * 6.283, d = 22 + rnd() * 14; g.fillStyle = 'rgba(225,220,210,.8)'; g.fillRect(Math.cos(a) * d, Math.sin(a) * d, 1.5 + rnd() * 2, 1.5 + rnd() * 2); }   // 碎屑
+  blob(9.5, 0.3, 11);                                                       // 孔洞
+  gr = g.createRadialGradient(2, 2, 1, 0, 0, 11); gr.addColorStop(0, '#000'); gr.addColorStop(1, '#17120e');
+  g.fillStyle = gr; g.fill();
+  g.strokeStyle = 'rgba(255,255,255,.3)'; g.lineWidth = 1.2; g.beginPath(); g.arc(0, 0, 10, 0.4, 1.9); g.stroke();   // 邊緣反光
+  return c;
+}
+for (let i = 1; i <= 6; i++) DECALS.push(makeDecal(i));
+function addHole(x, y, now) {
+  holes.push({ w: worldFromScreen(x, y), born: now, img: DECALS[Math.floor(Math.random() * DECALS.length)], ang: Math.random() * 6.283, size: 30 + Math.random() * 10 });
+}
 function drawHoles(now) {
   holes = holes.filter((h) => now - h.born < HOLE_LIFE);
   for (const h of holes) {
-    const x = h.wx + camX, y = h.wy + camY;
-    if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
-    ctx.globalAlpha = Math.min(1, (HOLE_LIFE - (now - h.born)) / 800);
-    ctx.fillStyle = h.hit ? 'rgba(255,90,60,.9)' : 'rgba(235,235,235,.55)';
-    ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill();
-    ctx.fillStyle = '#0a0a0a'; ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 7); ctx.fill();
+    const p = screenFromWorld(h.w);
+    if (!p || p[0] < -30 || p[0] > W + 30 || p[1] < -30 || p[1] > H + 30) continue;
+    const age = now - h.born;
+    ctx.save(); ctx.translate(p[0], p[1]);
+    ctx.globalAlpha = Math.min(1, (HOLE_LIFE - age) / 900);
+    ctx.rotate(h.ang); ctx.drawImage(h.img, -h.size / 2, -h.size / 2, h.size, h.size);
+    if (age < 260) {                                                        // 命中瞬間的火花與塵煙
+      const t = age / 260;
+      ctx.globalAlpha = (1 - t) * 0.55; ctx.fillStyle = '#d9d2c4'; ctx.beginPath(); ctx.arc(0, 0, 7 + t * 20, 0, 7); ctx.fill();
+      ctx.globalAlpha = 1 - t; ctx.strokeStyle = '#ffd98a'; ctx.lineWidth = 1.5; ctx.beginPath();
+      for (let i = 0; i < 6; i++) { const a = i * 1.047 + h.ang, r0 = 6 + t * 18, r1 = r0 + 7 * (1 - t); ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1); }
+      ctx.stroke();
+    }
+    ctx.restore();
   }
   ctx.globalAlpha = 1;
 }
@@ -579,5 +662,4 @@ function bind() {
   addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('visibilitychange', () => { firing = false; });
 }
-if (DEBUG) window.__cam = () => [camX, camY];
 bind(); resize();
