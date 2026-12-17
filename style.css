@@ -47,11 +47,11 @@ html, body {
 .mag { font-size: 16px; opacity: .7; }
 
 #weapons {
-  left: 50%; transform: translateX(-50%); bottom: calc(12px + env(safe-area-inset-bottom));
+  left: 50%; transform: translateX(-50%); top: calc(10px + env(safe-area-inset-top));
   display: flex; gap: 4px;
 }
 #weapons button {
-  width: 54px; height: 44px; white-space: nowrap; border-radius: 8px; border: 1px solid rgba(255,255,255,.35);
+  width: 54px; height: 40px; white-space: nowrap; border-radius: 8px; border: 1px solid rgba(255,255,255,.35);
   background: rgba(0,0,0,.5); color: #fff; font-size: 11px; font-family: inherit; padding: 0;
 }
 #weapons button.on { background: #ffd23f; color: #111; border-color: #ffd23f; font-weight: 700; }
@@ -71,7 +71,7 @@ html, body {
 }
 
 @media (orientation: portrait) {
-  #weapons { bottom: calc(156px + env(safe-area-inset-bottom)); }
+  #weapons { top: auto; bottom: calc(156px + env(safe-area-inset-bottom)); }
   #ammo-box { bottom: calc(214px + env(safe-area-inset-bottom)); }
 }
 
