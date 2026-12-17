@@ -266,27 +266,109 @@ function drawCrosshair(aimed) {
   }
   ctx.shadowBlur = 0;
 }
+// 槍枝以側面輪廓繪製：局部座標中槍口朝 +x、槍身上緣朝 -y，槍口在 (L, 0)
+const METAL = '#4b535d', DARK = '#1c2025', EDGE = 'rgba(255,255,255,.28)', WOOD = '#7a4a22', WOOD_D = '#4e2d12', POLY = '#555a48';
+function poly(pts, fill, stroke = EDGE) {
+  ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
+  ctx.fillStyle = fill; ctx.fill(); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 0.8; ctx.stroke(); }
+}
+const box = (x, y, w, h, fill, stroke) => poly([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], fill, stroke);
+function shade(y0, y1, base) { // 上亮下暗的金屬漸層
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, '#9aa4af'); g.addColorStop(0.3, base); g.addColorStop(1, DARK); return g;
+}
+function lines(x0, x1, step, y0, y1, color = 'rgba(0,0,0,.55)') {
+  ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.beginPath();
+  for (let x = x0; x <= x1; x += step) { ctx.moveTo(x, y0); ctx.lineTo(x, y1); } ctx.stroke();
+}
+function guard(x, y, w, h) { // 扳機護弓與扳機
+  ctx.strokeStyle = DARK; ctx.lineWidth = 2.4; ctx.beginPath();
+  ctx.moveTo(x, y); ctx.quadraticCurveTo(x + w * 0.1, y + h * 1.3, x + w * 0.6, y + h); ctx.lineTo(x + w, y); ctx.stroke();
+  ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(x + w * 0.45, y); ctx.quadraticCurveTo(x + w * 0.55, y + h * 0.5, x + w * 0.42, y + h * 0.75); ctx.stroke();
+}
+const GUN_ART = {
+  pistol: { L: 100, size: 0.6, draw() {
+    poly([[8, 12], [36, 12], [27, 64], [-3, 64], [2, 30]], shade(12, 64, '#383d44'));      // 握把
+    lines(6, 26, 5, 24, 58, 'rgba(255,255,255,.08)');
+    box(-1, 62, 30, 5, DARK);                                                                // 彈匣底板
+    guard(34, 13, 24, 15);
+    poly([[4, 6], [96, 6], [96, 11], [60, 14], [6, 14]], '#33383f');                          // 槍身下框
+    box(0, -10, 100, 17, shade(-10, 7, METAL));                                              // 滑套
+    lines(6, 22, 3.2, -8, 5);                                                                // 滑套防滑紋
+    box(46, -7, 26, 8, DARK, null);                                                          // 拋殼口
+    box(92, -13, 4, 3, DARK, null); box(3, -13, 6, 3, DARK, null);                           // 準星、照門
+    box(97, -4, 3, 7, '#000', null);                                                         // 槍口
+  } },
+  smg: { L: 150, size: 0.8, draw() {
+    ctx.strokeStyle = '#1b1d20'; ctx.lineWidth = 4; ctx.lineJoin = 'round';                  // 折疊槍托
+    ctx.beginPath(); ctx.moveTo(22, -5); ctx.lineTo(-45, -5); ctx.lineTo(-45, 22); ctx.lineTo(-38, 22); ctx.moveTo(-45, 6); ctx.lineTo(22, 6); ctx.stroke();
+    poly([[60, 11], [77, 11], [73, 74], [56, 74]], shade(11, 74, '#383d44'));                // 直彈匣
+    box(55, 72, 20, 4, DARK);
+    poly([[26, 11], [45, 11], [38, 50], [19, 50]], shade(11, 50, '#383d44'));                // 握把
+    guard(44, 12, 16, 13);
+    box(112, -3, 38, 6, shade(-3, 3, '#5a626c'));                                            // 槍管
+    box(108, -8, 30, 15, shade(-8, 7, METAL));                                               // 散熱護套
+    for (let x = 113; x < 136; x += 7) { ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(x, -1, 2, 0, 7); ctx.fill(); }
+    box(20, -11, 90, 23, shade(-11, 12, METAL));                                             // 機匣
+    box(60, -7, 24, 7, DARK, null);                                                          // 拋殼口
+    box(88, -5, 12, 3, '#555b63', null);                                                     // 拉柄
+    box(26, -16, 8, 5, DARK, null); box(100, -17, 4, 6, DARK, null);                         // 照門、準星
+    poly([[114, 7], [126, 7], [124, 34], [113, 34]], shade(7, 34, '#383d44'));               // 前握把
+    box(147, -3, 3, 6, '#000', null);
+  } },
+  rifle: { L: 240, size: 1.2, draw() {
+    poly([[62, -9], [0, -8], [-6, 26], [10, 26], [28, 10], [62, 10]], shade(-9, 26, POLY));  // 槍托
+    box(-8, -8, 4, 34, DARK);
+    poly([[100, 11], [124, 11], [140, 64], [116, 72]], shade(11, 72, '#383d44'));            // 彎彈匣
+    ctx.strokeStyle = 'rgba(255,255,255,.1)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(106, 24); ctx.lineTo(128, 22); ctx.moveTo(112, 46); ctx.lineTo(134, 42); ctx.stroke();
+    poly([[66, 11], [84, 11], [76, 50], [57, 50]], shade(11, 50, '#383d44'));                // 握把
+    guard(83, 12, 17, 13);
+    box(205, -3, 35, 6, shade(-3, 3, '#5a626c'));                                            // 槍管
+    box(228, -5.5, 12, 11, shade(-5, 6, '#383d44')); lines(231, 237, 3, -5, 5);              // 槍口制退器
+    box(140, -10, 68, 19, shade(-10, 9, POLY));                                              // 護木
+    for (let x = 148; x < 202; x += 11) box(x, -3, 7, 3.5, '#0a0b0c', null);                 // 散熱孔
+    box(60, -12, 82, 24, shade(-12, 12, METAL));                                             // 機匣
+    box(98, -7, 26, 7, DARK, null); box(126, -5, 9, 3, '#555b63', null);                     // 拋殼口、拉柄
+    box(64, -16, 76, 4, '#1a1c1f'); lines(68, 138, 5, -16, -12, 'rgba(255,255,255,.12)');    // 上導軌
+    poly([[70, -16], [84, -16], [82, -24], [72, -24]], DARK);                                // 照門
+    poly([[196, -10], [206, -10], [203, -25], [199, -25]], DARK);                            // 準星座
+    box(237, -3, 3, 6, '#000', null);
+  } },
+  shotgun: { L: 230, size: 1.15, draw() {
+    poly([[56, -9], [-8, -3], [-14, 28], [2, 28], [26, 13], [44, 22], [56, 12]], shade(-9, 28, WOOD)); // 木槍托
+    ctx.strokeStyle = WOOD_D; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(-4, 4); ctx.lineTo(46, -3); ctx.moveTo(-6, 16); ctx.lineTo(24, 8); ctx.stroke();
+    box(-16, -3, 5, 31, '#1a1a1a');                                                          // 托底板
+    guard(62, 12, 22, 14);
+    box(118, 1, 98, 8, shade(1, 9, '#4b535d'));                                              // 彈倉管
+    box(214, 0, 5, 10, DARK);
+    box(118, -9, 112, 8, shade(-9, -1, '#5a626c'));                                          // 槍管
+    box(200, -3, 6, 6, DARK);                                                                // 管箍
+    box(142, -2, 56, 15, shade(-2, 13, WOOD)); lines(147, 194, 5, 0, 12, WOOD_D);            // 木製泵動護木
+    box(54, -11, 66, 23, shade(-11, 12, METAL));                                             // 機匣
+    box(84, -5, 24, 8, DARK, null);                                                          // 拋殼口
+    box(72, 9, 30, 3, '#0a0b0c', null);                                                      // 裝彈口
+    ctx.fillStyle = '#d8b24a'; ctx.beginPath(); ctx.arc(225, -11, 2, 0, 7); ctx.fill();      // 準星珠
+    box(227, -8, 3, 6, '#000', null);
+  } },
+};
 function drawGun(now) {
-  const u = Math.min(W, H), reloading = now < reloadUntil;
-  const bx = W / 2 + u * 0.3, by = H + u * 0.08 + (reloading ? u * 0.22 : 0) + kickAnim * u * 0.03;
-  const tipX = W / 2 + u * 0.1, tipY = H - u * (0.2 + 0.2 * gun.len) + kickAnim * u * 0.04 + (reloading ? u * 0.22 : 0);
-  const w0 = u * 0.13 * gun.w, w1 = u * 0.05 * gun.w;
-  const dx = tipX - bx, dy = tipY - by, L = Math.hypot(dx, dy), nx = -dy / L, ny = dx / L;
+  const u = Math.min(W, H), art = GUN_ART[gun.id], reloading = now < reloadUntil;
+  const down = reloading ? Math.min(1, Math.min(now - (reloadUntil - gun.reload), reloadUntil - now) / 250) : 0;
+  const ang = -2.15 + kickAnim * 0.06 - down * 0.35;                        // 槍口指向左上方的準星
+  const back = kickAnim * u * 0.035;
+  const tipX = W / 2 + u * 0.11 - Math.cos(ang) * back, tipY = H - Math.max(u * 0.43, H * 0.36) - Math.sin(ang) * back + down * u * 0.3;
   if (flash > 0 && !reloading) {
     const r = u * 0.09 * (0.6 + flash) * gun.w;
     const g = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, r);
     g.addColorStop(0, `rgba(255,250,210,${flash})`); g.addColorStop(0.4, `rgba(255,170,40,${flash * 0.8})`); g.addColorStop(1, 'rgba(255,120,0,0)');
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(tipX, tipY, r, 0, 7); ctx.fill();
   }
-  const grad = ctx.createLinearGradient(bx + nx * w0, by + ny * w0, bx - nx * w0, by - ny * w0);
-  grad.addColorStop(0, '#3a3f45'); grad.addColorStop(0.5, '#1c1f23'); grad.addColorStop(1, '#0b0c0e');
-  ctx.fillStyle = grad; ctx.beginPath();
-  ctx.moveTo(bx + nx * w0, by + ny * w0); ctx.lineTo(tipX + nx * w1, tipY + ny * w1);
-  ctx.lineTo(tipX - nx * w1, tipY - ny * w1); ctx.lineTo(bx - nx * w0, by - ny * w0); ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1.5; ctx.stroke();
-  // 準星座
-  ctx.fillStyle = '#0b0c0e';
-  ctx.fillRect(tipX - 3, tipY - u * 0.02, 6, u * 0.02);
+  const s = (u * art.size) / art.L;
+  ctx.save();
+  ctx.translate(tipX, tipY); ctx.rotate(ang); ctx.scale(s, s); ctx.translate(-art.L, 0);
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 8 * dpr;
+  art.draw();
+  ctx.restore();
 }
 
 // ---------- 主迴圈 ----------
