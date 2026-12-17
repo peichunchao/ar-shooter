@@ -100,6 +100,55 @@ function grabFrame() {
   if (rot) detCtx.setTransform(0, -k, k, 0, 0, vw * k); else detCtx.setTransform(k, 0, 0, k, 0, 0);
   detCtx.drawImage(video, 0, 0);
 }
+// ---------- 鏡頭移動追蹤 ----------
+// 把相機畫面縮到很小，與參考畫格做區塊比對，估出整個場景在螢幕上平移了多少（camX, camY）。
+// 彈孔記錄的是「場景座標」，畫的時候加回 camX/camY，就會停在射擊的位置。
+const flowCanvas = document.createElement('canvas'), flowCtx = flowCanvas.getContext('2d', { willReadFrequently: true });
+const FLOW_W = 128, FLOW_R = 7;
+let flowRef = null, flowShift = [0, 0], flowBase = [0, 0], camX = 0, camY = 0, lastFlowTime = -1;
+function trackMotion() {
+  if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastFlowTime) return;
+  lastFlowTime = video.currentTime;
+  const vw = video.videoWidth, vh = video.videoHeight, lw = rot ? vh : vw, lh = rot ? vw : vh;
+  const fw = FLOW_W, fh = Math.round((FLOW_W * lh) / lw), k = fw / lw;
+  if (flowCanvas.width !== fw || flowCanvas.height !== fh) { flowCanvas.width = fw; flowCanvas.height = fh; flowRef = null; }
+  if (rot) flowCtx.setTransform(0, -k, k, 0, 0, vw * k); else flowCtx.setTransform(k, 0, 0, k, 0, 0);
+  flowCtx.drawImage(video, 0, 0);
+  const px = flowCtx.getImageData(0, 0, fw, fh).data, cur = new Uint8Array(fw * fh);
+  for (let i = 0; i < cur.length; i++) cur[i] = px[i * 4 + 1];
+  if (!flowRef || flowRef.length !== cur.length) { flowRef = cur; flowShift = [0, 0]; return; }
+
+  // 以上一格的位移為中心，在 ±FLOW_R 範圍內找平均絕對差最小的位移
+  const cx0 = Math.round(flowShift[0]), cy0 = Math.round(flowShift[1]), n = FLOW_R * 2 + 1, sad = new Float32Array(n * n);
+  let best = Infinity, bi = 0, bj = 0, sum = 0;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const dx = cx0 + i - FLOW_R, dy = cy0 + j - FLOW_R;
+    const x0 = Math.max(0, dx), x1 = Math.min(fw, fw + dx), y0 = Math.max(0, dy), y1 = Math.min(fh, fh + dy);
+    let acc = 0, cnt = 0;
+    for (let y = y0; y < y1; y += 2) {
+      const rc = y * fw, rr = (y - dy) * fw - dx;
+      for (let x = x0; x < x1; x += 2) { const d = cur[rc + x] - flowRef[rr + x]; acc += d < 0 ? -d : d; cnt++; }
+    }
+    const v = cnt > 200 ? acc / cnt : 255;
+    sad[j * n + i] = v; sum += v;
+    if (v < best) { best = v; bi = i; bj = j; }
+  }
+  const mean = sum / (n * n), s = Math.max(W / fw, H / fh);
+  if (mean - best > 0.12 * mean + 0.4) {                    // 畫面有足夠紋理才採信；否則視為沒動
+    const sub = (l, c, r) => { const den = l - 2 * c + r; return den > 1e-6 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r)) / den)) : 0; };
+    const c = sad[bj * n + bi];
+    const ox = bi > 0 && bi < n - 1 ? sub(sad[bj * n + bi - 1], c, sad[bj * n + bi + 1]) : 0;
+    const oy = bj > 0 && bj < n - 1 ? sub(sad[(bj - 1) * n + bi], c, sad[(bj + 1) * n + bi]) : 0;
+    flowShift = [cx0 + bi - FLOW_R + ox, cy0 + bj - FLOW_R + oy];
+  }
+  const nx = flowBase[0] + flowShift[0] * s, ny = flowBase[1] + flowShift[1] * s, ddx = nx - camX, ddy = ny - camY;
+  camX = nx; camY = ny;
+  for (const t of targets) { t.box.x += ddx; t.box.y += ddy; }   // 兩次辨識之間，目標框也跟著鏡頭移動
+  if (Math.abs(flowShift[0]) > fw * 0.2 || Math.abs(flowShift[1]) > fh * 0.2) {   // 移動太遠就換新的參考畫格
+    flowBase = [nx, ny]; flowRef = cur; flowShift = [0, 0];
+  }
+}
+
 // 辨識畫面座標 → 遊戲畫面座標（對應 object-fit: cover）
 function videoToScreen(b) {
   const vw = detCanvas.width, vh = detCanvas.height;
@@ -170,17 +219,12 @@ function shoot(now) {
     const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * r;
     const x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
     const t = targetAt(x, y, now);
-    if (t) {
-      anyHit = true;
-      holes.push({ t, u: (x - t.box.x) / t.box.w, v: (y - t.box.y) / t.box.h, born: now, life: 2500 });
-      damage(t, gun.dmg, x, y, now);
-    } else {
-      holes.push({ x, y, born: now, life: 1100 });
-    }
+    if (t) { anyHit = true; damage(t, gun.dmg, x, y, now); }
+    holes.push({ wx: x - camX, wy: y - camY, hit: !!t, born: now });
   }
   if (anyHit) hitMark = 1;
   bloom = Math.min(bloom + gun.bloom, 40);
-  if (holes.length > 150) holes.splice(0, holes.length - 150);
+  if (holes.length > 400) holes.splice(0, holes.length - 400);
   updateHud();
 }
 function damage(t, dmg, x, y, now) {
@@ -207,7 +251,7 @@ function reload(now) {
 }
 function selectGun(i) {
   if (!GUNS[i] || GUNS[i] === gun) return;
-  gun = GUNS[i]; reloadUntil = 0; reloadGun = null; bloom = 0; lastShot = performance.now() + 150 - gun.rate; // 切槍小延遲
+  gun = GUNS[i]; reloadUntil = 0; reloadGun = null; bloom = 0; lastShot = 0;
   updateHud();
 }
 
@@ -245,13 +289,14 @@ function drawTargets(now, aimed) {
     }
   }
 }
+const HOLE_LIFE = 6000;   // 彈孔停留毫秒數
 function drawHoles(now) {
-  holes = holes.filter((h) => now - h.born < h.life && (!h.t || targets.includes(h.t)));
+  holes = holes.filter((h) => now - h.born < HOLE_LIFE);
   for (const h of holes) {
-    const a = Math.min(1, (h.life - (now - h.born)) / 400);
-    const x = h.t ? h.t.box.x + h.u * h.t.box.w : h.x, y = h.t ? h.t.box.y + h.v * h.t.box.h : h.y;
-    ctx.globalAlpha = a;
-    ctx.fillStyle = h.t ? 'rgba(255,90,60,.9)' : 'rgba(255,255,255,.35)';
+    const x = h.wx + camX, y = h.wy + camY;
+    if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
+    ctx.globalAlpha = Math.min(1, (HOLE_LIFE - (now - h.born)) / 800);
+    ctx.fillStyle = h.hit ? 'rgba(255,90,60,.9)' : 'rgba(235,235,235,.55)';
     ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill();
     ctx.fillStyle = '#0a0a0a'; ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 7); ctx.fill();
   }
@@ -451,7 +496,7 @@ let prev = 0;
 function frame(now) {
   if (!running) return;
   const dt = Math.min(50, now - prev); prev = now;
-  detect(now);
+  trackMotion(); detect(now);
   if (firing) shoot(now);
   triggerFresh = false;
 
@@ -534,4 +579,5 @@ function bind() {
   addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('visibilitychange', () => { firing = false; });
 }
+if (DEBUG) window.__cam = () => [camX, camY];
 bind(); resize();
